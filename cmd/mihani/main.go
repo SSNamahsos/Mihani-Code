@@ -8,12 +8,12 @@ import (
 	"strings"
 
 	"github.com/SSNamahsos/Mihani-Code/internal/config"
-	"github.com/SSNamahsos/Mihani-Code/internal/update"
 	"github.com/SSNamahsos/Mihani-Code/internal/ui"
+	"github.com/SSNamahsos/Mihani-Code/internal/update"
 )
 
 // version is overridden at build time with -ldflags "-X main.version=..."
-var version = "v0.4.6"
+var version = "v1.0.0"
 
 func main() {
 	var (

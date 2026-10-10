@@ -12,10 +12,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -52,20 +50,20 @@ const (
 // ones) to their canonical Mihani_* spelling, so restored sessions, older
 // models, and stray inputs keep resolving to the right tool.
 var legacyNames = map[string]string{
-	"read_file":    ToolReadFile,
-	"list_dir":     ToolListDir,
-	"search_files": ToolSearchFiles,
-	"grep":         ToolGrep,
-	"write_file":   ToolWriteFile,
-	"edit_file":    ToolEditFile,
-	"delete_file":  ToolDeleteFile,
-	"ask_user":     ToolAskUser,
-	"todo_write":   ToolTodoWrite,
-	"bash":         ToolBash,
-	"web_search":   ToolWebSearch,
-	"web_fetch":    ToolWebFetch,
-	"glob":         ToolGlob,
-	"image_reader": ToolImageReader,
+	"read_file":           ToolReadFile,
+	"list_dir":            ToolListDir,
+	"search_files":        ToolSearchFiles,
+	"grep":                ToolGrep,
+	"write_file":          ToolWriteFile,
+	"edit_file":           ToolEditFile,
+	"delete_file":         ToolDeleteFile,
+	"ask_user":            ToolAskUser,
+	"todo_write":          ToolTodoWrite,
+	"bash":                ToolBash,
+	"web_search":          ToolWebSearch,
+	"web_fetch":           ToolWebFetch,
+	"glob":                ToolGlob,
+	"image_reader":        ToolImageReader,
 	"mihani_read_file":    ToolReadFile,
 	"mihani_list_dir":     ToolListDir,
 	"mihani_search_files": ToolSearchFiles,
@@ -108,8 +106,8 @@ var Registry = []Tool{
 	{Name: ToolListDir, Description: "List files in a directory", Schema: objectSchema(map[string]any{"path": stringProperty("Directory path")}, "")},
 	{Name: ToolSearchFiles, Description: "Search text in project files", Schema: objectSchema(map[string]any{"pattern": stringProperty("Text to search"), "path": stringProperty("Directory path")}, "pattern")},
 	{Name: ToolGrep, Description: "Search project files with a regular expression and get the actual matches back as path:line: text — the fast way to find where something lives before reading the file. Skips vendored/build directories and binary files.", Schema: objectSchema(map[string]any{
-		"pattern": stringProperty("Regular expression (Go syntax), e.g. func \\w+\\("),
-		"path":    stringProperty("Directory or file to search in (optional, default workspace root)"),
+		"pattern":     stringProperty("Regular expression (Go syntax), e.g. func \\w+\\("),
+		"path":        stringProperty("Directory or file to search in (optional, default workspace root)"),
 		"ignore_case": map[string]any{"type": "boolean", "description": "Case-insensitive match (optional, default false)"},
 	}, "pattern")},
 	{Name: ToolWriteFile, Description: "Create or overwrite a file", Dangerous: true, Schema: objectSchema(map[string]any{"path": stringProperty("Path to the file"), "content": stringProperty("Complete file content")}, "path", "content")},
@@ -125,7 +123,7 @@ var Registry = []Tool{
 			"status":  map[string]any{"type": "string", "enum": []any{"pending", "in_progress", "done"}, "description": "pending | in_progress | done"},
 		}, "required": []any{"content"}}, "description": "The complete todo list, in order."},
 	}, "todos")},
-	{Name: ToolBash, Description: "Run a shell command in the workspace. On Windows the command executes with cmd.exe (batch syntax: &&, for %var in (...) do, dir); on Unix it runs in sh/bash. Commands time out after 60 seconds by default; pass timeout (seconds, max 300) for long-running work like downloads or builds.", Dangerous: true, Schema: objectSchema(map[string]any{"command": stringProperty("Command to execute"), "timeout": map[string]any{"type": "integer", "description": "Timeout in seconds (optional, default 60, max 300)"}}, "command")},
+	{Name: ToolBash, Description: "Run a shell command in the workspace. On Windows the command executes with cmd.exe (batch syntax: &&, for %var in (...) do, dir); on Unix it runs in sh/bash. Commands time out after 60 seconds by default; pass timeout (seconds, max 300) for long work such as builds. If the command is still running at the limit, the whole process tree is killed and the result reports why it stopped plus the output captured so far. Use that report to see what a game, server, or other non-exiting script did.", Dangerous: true, Schema: objectSchema(map[string]any{"command": stringProperty("Command to execute"), "timeout": map[string]any{"type": "integer", "description": "Timeout in seconds (optional, default 60, max 300)"}}, "command")},
 	{Name: ToolWebSearch, Description: "Search the web and get top results (title, url, snippet). Use it to find sources, article pages, image URLs, or current information, then open a specific result with Mihani_Web_Fetch.", Schema: objectSchema(map[string]any{"query": stringProperty("Search query")}, "query")},
 	{Name: ToolWebFetch, Description: "Fetch a URL and return its content as text (HTML is stripped to readable text, capped at 40KB). Pass save_to (a workspace-relative path) to download the raw bytes to a file instead — use that for images, e.g. save_to \"img/coffee.jpg\" from a direct image URL.", Schema: objectSchema(map[string]any{"url": stringProperty("URL to fetch (http/https)"), "save_to": map[string]any{"type": "string", "description": "Optional workspace-relative path to save the raw response to (e.g. an image)"}}, "url")},
 	{Name: ToolGlob, Description: "Find files by glob pattern relative to the workspace, e.g. \"**/*.go\", \"src/**/*.ts\", \"*.png\". Returns matching relative paths (directories listed too, suffixed /).", Schema: objectSchema(map[string]any{"pattern": stringProperty("Glob pattern, e.g. **/*.go"), "path": stringProperty("Subdirectory to search in (optional, default workspace root)")}, "pattern")},
@@ -152,7 +150,10 @@ func Lookup(name string) Tool {
 	return Tool{Name: name, Description: "Unknown tool"}
 }
 
-type Runner struct{ Root string }
+type Runner struct {
+	Root     string
+	OnOutput func(string)
+}
 
 func (r Runner) path(name string) (string, error) {
 	p := name
@@ -347,27 +348,7 @@ func (r Runner) Run(ctx context.Context, rawName string, in map[string]any) stri
 			}
 			timeoutSec = t
 		}
-		commandCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
-		defer cancel()
-		var cmd *exec.Cmd
-		if runtime.GOOS == "windows" {
-			cmd = exec.CommandContext(commandCtx, "cmd", "/C", fmt.Sprint(in["command"]))
-		} else {
-			shell := "/bin/sh"
-			if s, err := exec.LookPath("bash"); err == nil {
-				shell = s
-			}
-			cmd = exec.CommandContext(commandCtx, shell, "-c", fmt.Sprint(in["command"]))
-		}
-		cmd.Dir = r.Root
-		b, e := cmd.CombinedOutput()
-		if commandCtx.Err() == context.DeadlineExceeded {
-			return fmt.Sprintf("ERROR: command timed out after %ds\n%s", timeoutSec, limit(string(b), 10000))
-		}
-		if e != nil {
-			return fmt.Sprintf("%s\n(exit: %v)", limit(string(b), 10000), e)
-		}
-		return limit(string(b), 10000)
+		return r.runBash(ctx, fmt.Sprint(in["command"]), timeoutSec)
 	case ToolGlob:
 		return runGlob(r.Root, in)
 	case ToolGrep:
@@ -636,6 +617,7 @@ func appendDiffLines(b *strings.Builder, sign string, lines []string) {
 		shown++
 	}
 }
+
 // runGlob lists files matching a glob pattern (with ** support) relative to
 // the workspace root, skipping vendored/noise directories. Directories are
 // listed too (suffixed "/") so the model can drill down.

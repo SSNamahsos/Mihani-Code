@@ -180,6 +180,9 @@ func TestSmokeMousePaths(t *testing.T) {
 		if capture {
 			on := true
 			m.cfg.UseMouse = &on
+		} else {
+			off := false
+			m.cfg.UseMouse = &off
 		}
 		// A long transcript so scrolling and dragging have room.
 		for i := 0; i < 40; i++ {

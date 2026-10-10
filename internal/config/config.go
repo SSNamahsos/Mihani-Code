@@ -78,8 +78,8 @@ type Config struct {
 	// Windows Terminal), "shaped" (presentation forms + reorder for dumb
 	// terminals). /rtl cycles the modes.
 	RTLDisplay    string              `json:"rtl_display,omitempty"`
-	UseMouse      *bool               `json:"use_mouse,omitempty"` // nil = off: the terminal handles text selection natively (always works); true = capture the mouse for click menus + in-app drag select
-	PlainUI       bool                `json:"plain_ui,omitempty"`  // true = ASCII borders + spinner (for terminals whose font lacks box-drawing/braille glyphs)
+	UseMouse      *bool               `json:"use_mouse,omitempty"`
+	PlainUI       bool                `json:"plain_ui,omitempty"` // true = ASCII borders + spinner (for terminals whose font lacks box-drawing/braille glyphs)
 	MaxIterations int                 `json:"max_iterations,omitempty"`
 	Workspace     string              `json:"workspace,omitempty"`
 	Providers     map[string]Provider `json:"providers"`
@@ -195,7 +195,7 @@ const (
 	// defaultGateway is the shipped, key-protecting worker that fronts the
 	// built-in providers. It holds the real upstream API keys; clients only
 	// ever present defaultGatewayToken.
-	defaultGateway     = "https://mihani-gw.namahsos1387.workers.dev"
+	defaultGateway      = "https://mihani-gw.namahsos1387.workers.dev"
 	defaultGatewayToken = "30ef0d1a8653bd9754e49c5fdb5724640384540da9b8bcaf5d408a4c6691c9a0"
 )
 
@@ -450,18 +450,11 @@ func (c Config) RTLMode() string {
 	}
 }
 
-// MouseEnabled reports whether the TUI should capture the mouse. Capturing
-// enables click action menus and in-app drag selection, but it also disables
-// the terminal's NATIVE text selection — and on some consoles (notably the
-// legacy Windows console) mouse reporting is unreliable, which used to leave
-// users unable to select anything at all. So the default is now OFF: the
-// terminal's native selection always works, exactly like opencode. Opt in
-// with "use_mouse": true in config.json or /mouse inside the app.
 func (c Config) MouseEnabled() bool {
 	if c.UseMouse != nil {
 		return *c.UseMouse
 	}
-	return false
+	return true
 }
 
 // BudgetEnforced returns the daily cap for the active provider, or 0 when no

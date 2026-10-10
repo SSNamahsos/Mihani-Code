@@ -13,6 +13,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
+
 // App-level drag selection. Selection positions live in CONTENT coordinates
 // (rows of the full transcript, not the visible viewport), so scrolling with
 // the wheel while a selection is armed keeps it anchored and lets the user
@@ -107,6 +108,13 @@ func (m *Model) contentRowOf(y int) int {
 }
 
 func (m *Model) mousePress(x tea.MouseMsg) {
+	if id := m.homeHitAt(x.X, x.Y); id != "" {
+		m.clearSelection()
+		m.homePress = id
+		m.homeHover = id
+		return
+	}
+	m.homePress = ""
 	m.clearSelection()
 	r := m.contentRowOf(x.Y)
 	if r < 0 {
@@ -204,9 +212,17 @@ func (m *Model) moveSelectionHead(delta int) {
 	}
 }
 
-func (m *Model) mouseRelease(x tea.MouseMsg) {
+func (m *Model) mouseRelease(x tea.MouseMsg) tea.Cmd {
+	if m.homePress != "" {
+		id := m.homePress
+		m.homePress = ""
+		if m.homeHitAt(x.X, x.Y) == id {
+			return m.activateHome(id)
+		}
+		return nil
+	}
 	if !m.selOn {
-		return
+		return nil
 	}
 	wasDrag := m.selDrag
 	a, h := m.selA, m.selH
@@ -217,15 +233,15 @@ func (m *Model) mouseRelease(x tea.MouseMsg) {
 		if b := m.nearUserMessage(x.Y); b >= 0 {
 			m.openMessageMenu(b)
 		}
-		return
+		return nil
 	}
 	text := m.selectedText(a, h)
 	if text == "" {
-		return
+		return nil
 	}
 	if err := clipboard.WriteAll(text); err != nil {
 		m.notify("Clipboard unavailable: " + err.Error())
-		return
+		return nil
 	}
 	lines := strings.Count(text, "\n") + 1
 	if lines == 1 {
@@ -233,6 +249,7 @@ func (m *Model) mouseRelease(x tea.MouseMsg) {
 	} else {
 		m.notify(fmt.Sprintf("Copied %d line(s) to clipboard", lines))
 	}
+	return nil
 }
 
 func (m *Model) clearSelection() {

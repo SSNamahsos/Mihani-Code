@@ -92,8 +92,8 @@ func (a *Agent) Send(ctx context.Context, prompt, mode string, approve func(stri
 	pricing.SetOverrides(a.Cfg.Pricing)
 	a.tokens += estimateTokens(prompt)
 	a.mode = strings.ToLower(mode)
-	a.lengthNudges = 0 // continuation budget is per turn
-	a.proseNudges = 0  // prose-dump nudge budget is per turn
+	a.lengthNudges = 0  // continuation budget is per turn
+	a.proseNudges = 0   // prose-dump nudge budget is per turn
 	a.botchedNudges = 0 // botched-tool-call nudge budget is per turn
 	if err := a.ensureMCP(ctx, emit); err != nil {
 		emit(Event{Kind: "activity", Text: "MCP unavailable: " + err.Error()})
@@ -187,11 +187,10 @@ func (a *Agent) sendOpenAI(ctx context.Context, p config.Provider, prompt, mode 
 			if c, _ := assistant["content"].(string); c != "" && a.botchedNudges < 3 {
 				if _, perr := extractToolCalls(c); perr != nil || looksLikeBotchedToolCall(c) {
 					a.botchedNudges++
-					a.history = append(a.history, map[string]any{"role": "user", "content":
-						"Your previous reply tried to call a tool but did not use the required format, so it was not executed. " +
-							"To call a tool, end your reply with exactly one block of the form: " +
-							"<tool_call>{\"name\": \"tool_name\", \"arguments\": {...}}</tool_call> (valid JSON on one line). " +
-							"Available tools: " + toolNames() + ". Please resend the tool call using that exact format. If the task is actually done, simply answer in plain text with no tool_call block."})
+					a.history = append(a.history, map[string]any{"role": "user", "content": "Your previous reply tried to call a tool but did not use the required format, so it was not executed. " +
+						"To call a tool, end your reply with exactly one block of the form: " +
+						"<tool_call>{\"name\": \"tool_name\", \"arguments\": {...}}</tool_call> (valid JSON on one line). " +
+						"Available tools: " + toolNames() + ". Please resend the tool call using that exact format. If the task is actually done, simply answer in plain text with no tool_call block."})
 					emit(Event{Kind: "activity", Text: "nudging: resend tool call with valid syntax"})
 					continue
 				}
@@ -596,7 +595,13 @@ func (a *Agent) runTool(ctx context.Context, rawName string, input map[string]an
 			}
 		}
 	} else {
-		result = tools.Runner{Root: a.Root}.Run(ctx, name, input)
+		runner := tools.Runner{Root: a.Root}
+		if name == tools.ToolBash {
+			runner.OnOutput = func(text string) {
+				emit(Event{Kind: "tool_output", Tool: name, ToolResult: text, ToolCallID: id})
+			}
+		}
+		result = runner.Run(ctx, name, input)
 	}
 	// Never let a secret reach the transcript, the model history, or logs.
 	result = secrets.Redact(result)
@@ -1094,7 +1099,7 @@ func SystemPrompt(mode, root string) string {
 	return b.String()
 }
 
-const basePrompt = "You are Mihani Code, a concise terminal coding agent. Inspect before editing. Explain changes briefly. Never claim a change was made unless a tool succeeded. Keep output practical. Prefer Mihani_Edit_File over rewriting whole files. NEVER paste full file content in your reply — create or modify files only with the Mihani_Write_File/Mihani_Edit_File tools (several smaller calls for large files); chat text is for explanations and summaries. Use markdown formatting in responses. For multi-step work (3+ steps), create a visible task list with the Mihani_Todo_Write tool up front and update item statuses (pending, in_progress, done) as you progress. When a decision genuinely needs the user, use the Mihani_Ask_User tool with concrete options instead of guessing. You have exactly the tools listed in the tool section. Be strictly honest: never claim you read, wrote, or ran something unless the matching tool actually returned a result this session, and never invent a tool_result. If a tool you were told about is not actually present in your tool list for this session, say so plainly and suggest the best alternative instead of pretending to have used it; if a tool call is rejected, correct the arguments against the listed schema and continue rather than giving up."
+const basePrompt = "You are Mihani Code, a concise terminal coding agent. Inspect before editing. Explain changes briefly. Never claim a change was made unless a tool succeeded. Keep output practical. Prefer Mihani_Edit_File over rewriting whole files. NEVER paste full file content in your reply — create or modify files only with the Mihani_Write_File/Mihani_Edit_File tools (several smaller calls for large files); chat text is for explanations and summaries. Use markdown formatting in responses. For multi-step work (3+ steps), create a visible task list with the Mihani_Todo_Write tool up front and update item statuses (pending, in_progress, done) as you progress. When a decision genuinely needs the user, use the Mihani_Ask_User tool with concrete options instead of guessing. You have exactly the tools listed in the tool section. Be strictly honest: never claim you read, wrote, or ran something unless the matching tool actually returned a result this session, and never invent a tool_result. If a tool you were told about is not actually present in your tool list for this session, say so plainly and suggest the best alternative instead of pretending to have used it; if a tool call is rejected, correct the arguments against the listed schema and continue rather than giving up. When Mihani_Bash runs a command that does not exit, such as a game, a server, or a script waiting for input, the process tree is stopped at the time limit and the tool result tells you why it stopped and what it printed. Read that report before you decide the script failed, and do not start the same long-running program again in a loop."
 
 func workspaceContext(root string) string {
 	var b strings.Builder

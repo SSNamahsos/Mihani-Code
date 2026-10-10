@@ -1004,7 +1004,7 @@ func TestStartupKeepsStoredListWhenLocalServerDown(t *testing.T) {
 func TestEnterClampsStalePaletteIndex(t *testing.T) {
 	m := newTestModel(100, 40)
 	m.input.SetValue("/")
-	m.commandIndex = 10 // deep highlight from the full list
+	m.commandIndex = 10       // deep highlight from the full list
 	m.input.SetValue("/mous") // filter narrows to a single command
 	if items := m.filteredCommands(); len(items) != 1 {
 		t.Fatalf("/mous should match exactly one command, got %d", len(items))
@@ -1330,9 +1330,13 @@ func TestLaunchStartsFreshSeason(t *testing.T) {
 	if len(m.blocks) != 0 {
 		t.Fatalf("fresh launch should show the home page with no transcript, got %d blocks", len(m.blocks))
 	}
+	m.width = 100
+	m.height = 40
+	m.view.Width = 98
+	m.view.Height = 30
 	view := m.welcome()
-	if !strings.Contains(view, "NEW SEASON") || !strings.Contains(view, "/seasons") {
-		t.Fatalf("home page missing season affordance: %q", view)
+	if !strings.Contains(view, "Mihani Code") || !strings.Contains(view, "Resume session") {
+		t.Fatalf("home page missing the menu: %q", view)
 	}
 
 	// Explicit resume still works.

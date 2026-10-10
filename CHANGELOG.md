@@ -2,6 +2,16 @@
 
 All notable changes to Mihani Code are documented here.
 
+## v1.0.0
+
+### Added
+- **Home screen.** Launch opens a card with a text logo, the version, a short "what's new" line, and a menu: New session, Resume session, Changelog, and Quit. The shortcuts are `ctrl+n` and `ctrl+q`. The model name sits inside the prompt box.
+- **Mouse on the home screen.** Mouse capture is on by default. Click a menu row to run it, and click a message for its actions. `/mouse` still hands selection back to the terminal.
+- **Shell commands that do not exit are stopped and explained.** Running a game, a server, or a script such as `snake.py` no longer leaves the process running. At the time limit Mihani kills the whole process tree (including children on Windows) and tells the agent why it stopped and what the program printed. Output streams into the tool card while the command runs.
+
+### Changed
+- Version is now 1.0.0.
+
 ## v0.4.6
 
 ### Fixed
