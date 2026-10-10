@@ -35,10 +35,17 @@ download() {
 }
 
 echo "Installing Mihani Code..."
-if TAG_JSON="$(download "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null)" &&
-   URL="$(printf '%s' "$TAG_JSON" | grep -o "\"browser_download_url\": *\"[^\"]*/$ASSET\"" | head -n 1 | sed 's/.*"\(https[^"]*\)"/\1/')" &&
-   EXPECTED="$(printf '%s' "$TAG_JSON" | tr ',' '\n' | grep -A 3 "\"name\": *\"$ASSET\"" | grep -o '"size": *[0-9]*' | head -n 1 | grep -o '[0-9]*')" &&
-   [ -n "$URL" ]; then
+TAG_JSON="$(download "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null || true)"
+URL="$(printf '%s' "$TAG_JSON" | grep -o "\"browser_download_url\": *\"[^\"]*/$ASSET\"" | head -n 1 | sed 's/.*"\(https[^"]*\)"/\1/' || true)"
+EXPECTED="$(printf '%s' "$TAG_JSON" | tr ',' '\n' | grep -A 3 "\"name\": *\"$ASSET\"" | grep -o '"size": *[0-9]*' | head -n 1 | grep -o '[0-9]*' || true)"
+if [ -z "${URL:-}" ]; then
+  TAG="$(download "https://github.com/$REPO/releases/latest" 2>/dev/null | grep -o '/releases/tag/v[^"<> ]*' | head -n 1 | sed 's|.*/||' || true)"
+  if [ -n "${TAG:-}" ]; then
+    URL="https://github.com/$REPO/releases/download/$TAG/$ASSET"
+    EXPECTED=""
+  fi
+fi
+if [ -n "${URL:-}" ]; then
   download "$URL" > "$DEST/mihani.tmp" || true
   GOT="$(wc -c < "$DEST/mihani.tmp" | tr -d ' ')"
   # A dropped connection leaves a TRUNCATED binary that still looks runnable
