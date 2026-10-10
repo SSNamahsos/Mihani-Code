@@ -119,7 +119,7 @@ var commands = []commandItem{
 	{name: "/todos", description: "Show the current todo list"},
 	{name: "/rtl", description: "Cycle RTL display mode (bidi / shaped / off)"},
 	{name: "/paste", description: "Insert clipboard text into the composer without sending"},
-	{name: "/mouse", description: "Toggle mouse capture (off = native terminal text selection)"},
+	{name: "/mouse", description: "Toggle mouse capture (on = click menus and the home screen)"},
 	{name: "/settings", description: "Open Mihani settings"},
 	{name: "/update", description: "Check for a newer Mihani Code and install it"},
 	{name: "/export", description: "Export conversation as markdown or JSON"},
@@ -207,12 +207,12 @@ type Model struct {
 	keyEditOpen   bool
 	keyEditTarget string
 
-	sessionID      string
-	modeIndex      int
-	mihaniMode     bool   // Shift+Tab no-interruptions mode: dangerous tools run without asking
-	branch         string // git branch shown in the status bar / welcome (refreshed per turn)
-	commandIndex   int
-	quitting       bool
+	sessionID    string
+	modeIndex    int
+	mihaniMode   bool   // Shift+Tab no-interruptions mode: dangerous tools run without asking
+	branch       string // git branch shown in the status bar / welcome (refreshed per turn)
+	commandIndex int
+	quitting     bool
 
 	// Prompt history (ctrl+up / ctrl+down walks submitted prompts).
 	promptHistory    []string
@@ -243,10 +243,13 @@ type Model struct {
 	reconnectFailures int // consecutive provider failures since the last live progress (reset when the AI keeps working)
 	lastRetries       int // retries the previous turn needed; shown in its error block
 
-	selOn      bool  // mouse-drag selection in progress
-	selDrag    bool  // drag actually moved (else it's a click)
-	selA       selPos
-	selH       selPos
+	selOn     bool // mouse-drag selection in progress
+	selDrag   bool // drag actually moved (else it's a click)
+	selA      selPos
+	selH      selPos
+	homeHits  []homeHit
+	homeHover string
+	homePress string
 
 	blockLines []int // rendered row count per transcript block (for hit-testing)
 	// renderedLines is the latest styled transcript (full content, pre-scroll)
@@ -666,9 +669,15 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case x.Button == tea.MouseButtonLeft && x.Action == tea.MouseActionPress:
 			m.mousePress(x)
 		case x.Button == tea.MouseButtonLeft && x.Action == tea.MouseActionRelease:
-			m.mouseRelease(x)
-		case x.Button == tea.MouseButtonLeft && x.Action == tea.MouseActionMotion:
-			m.mouseMove(x)
+			if cmd := m.mouseRelease(x); cmd != nil {
+				return m, cmd
+			}
+		case x.Action == tea.MouseActionMotion:
+			if x.Button == tea.MouseButtonLeft {
+				m.mouseMove(x)
+				break
+			}
+			m.hoverHome(x)
 		}
 		return m, nil
 
@@ -961,6 +970,18 @@ func (m *Model) handleKey(x tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 			m.scrollDown(3)
 		}
 		return m, nil, true
+
+	case key == "ctrl+n":
+		if m.busy {
+			return m, nil, true
+		}
+		return m, m.activateHome("new"), true
+
+	case key == "ctrl+q":
+		if m.busy {
+			return m, nil, true
+		}
+		return m, m.activateHome("quit"), true
 
 	case key == "ctrl+y":
 		if cmd := m.copyLastReply(); cmd != nil {
@@ -1987,9 +2008,26 @@ func (m *Model) handle(e agent.Event) {
 			m.refreshView()
 		}
 
+	case "tool_output":
+		if m.activeTool >= 0 && m.activeTool < len(m.blocks) {
+			b := m.blocks[m.activeTool]
+			b.content = e.ToolResult
+			b.invalidate()
+			if strings.TrimSpace(e.ToolResult) == "" {
+				m.activity = "running command · waiting for output"
+			} else {
+				m.activity = "running command"
+			}
+			m.status = m.activity
+			m.refreshView()
+		}
+
 	case "tool_done":
 		if m.activeTool >= 0 && m.activeTool < len(m.blocks) {
 			b := m.blocks[m.activeTool]
+			if tools.Normalize(b.label) == tools.ToolBash && e.ToolResult != "" && !strings.Contains(e.ToolResult, "User declined") {
+				b.content = e.ToolResult
+			}
 			switch {
 			case strings.Contains(e.ToolResult, "User declined"):
 				b.status = statusDenied

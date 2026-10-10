@@ -7,18 +7,18 @@ import (
 	"strings"
 	"time"
 
+	"github.com/atotto/clipboard"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/atotto/clipboard"
 
 	"github.com/SSNamahsos/Mihani-Code/internal/agent"
 	"github.com/SSNamahsos/Mihani-Code/internal/config"
 	"github.com/SSNamahsos/Mihani-Code/internal/gitx"
 	"github.com/SSNamahsos/Mihani-Code/internal/mcp"
 	"github.com/SSNamahsos/Mihani-Code/internal/rtl"
-	"github.com/SSNamahsos/Mihani-Code/internal/skills"
 	"github.com/SSNamahsos/Mihani-Code/internal/secrets"
 	"github.com/SSNamahsos/Mihani-Code/internal/session"
+	"github.com/SSNamahsos/Mihani-Code/internal/skills"
 	"github.com/SSNamahsos/Mihani-Code/internal/tools"
 	"github.com/SSNamahsos/Mihani-Code/internal/usage"
 )
@@ -192,8 +192,8 @@ func (m *Model) selectOverlayItem() {
 			}
 			m.relayout()
 		} else {
-		m.closeOverlay()
-	}
+			m.closeOverlay()
+		}
 
 	case m.overlay == "Export conversation":
 		if m.overlayIndex < 3 {
@@ -302,15 +302,15 @@ func (m *Model) command(s string) tea.Cmd {
 		for _, item := range commands {
 			rows = append(rows, fmt.Sprintf("%-11s %s", item.name, item.description))
 		}
-			keys := "enter send · ctrl+j newline · tab cycle modes · shift+tab Mihani Mode (no prompts) · esc (twice) stop request\n" +
-				"ctrl+r cycle reasoning effort (off/low/medium/high) · ctrl+up/ctrl+down prompt history\n" +
-				"!command run a shell command · #note save project memory to .mihani.md · @file inline a file's contents\n" +
-				"pasting a multiline block keeps it in the composer as one message (enter sends it whole)\n" +
-				"↑↓/pgup/pgdn scroll · drag to select text, release copies it\n" +
-				"click a message → revert/fork/copy menu · click elsewhere closes the menu\n" +
-				"[ ] pick a message → y copy · f fork · r revert\n" +
-				"ctrl+y or /copy copy last reply\n" +
-				"ctrl+c cancel request or quit"
+		keys := "enter send · ctrl+j newline · tab cycle modes · shift+tab Mihani Mode (no prompts) · esc (twice) stop request\n" +
+			"ctrl+n new session · ctrl+q quit · ctrl+r cycle reasoning effort · ctrl+up/ctrl+down prompt history\n" +
+			"!command run a shell command · #note save project memory to .mihani.md · @file inline a file's contents\n" +
+			"pasting a multiline block keeps it in the composer as one message (enter sends it whole)\n" +
+			"↑↓/pgup/pgdn scroll · drag to select text, release copies it\n" +
+			"click a message → revert/fork/copy menu · click elsewhere closes the menu\n" +
+			"[ ] pick a message → y copy · f fork · r revert\n" +
+			"ctrl+y or /copy copy last reply\n" +
+			"ctrl+c cancel request or quit"
 		m.appendBlock(&block{kind: blockInfo, content: "Commands\n" + strings.Join(rows, "\n") + "\n\nKeys\n" + keys})
 
 	case "/clear":
@@ -556,9 +556,6 @@ func (m *Model) command(s string) tea.Cmd {
 		}
 
 	case "/mouse":
-		// Toggle mouse capture live. Capture enables click menus + in-app
-		// drag select but disables the terminal's native text selection —
-		// the default stays OFF so selection always works.
 		next := !m.cfg.MouseEnabled()
 		m.cfg.UseMouse = &next
 		m.setMouseMode(next)
@@ -566,9 +563,9 @@ func (m *Model) command(s string) tea.Cmd {
 			m.appendBlock(&block{kind: blockError, content: "could not save setting: " + err.Error()})
 			return nil
 		}
-		state := "off — select text with the terminal's own drag (always works); click menus are keyboard-only ([ and ])"
+		state := "off — select text with the terminal's own drag; home and message menus are keyboard-only"
 		if next {
-			state = "on — click a message for actions, drag to select (release copies); the terminal's native selection is disabled while captured"
+			state = "on — click the home menu or a message, drag to select (release copies)"
 		}
 		m.appendBlock(&block{kind: blockInfo,
 			content: "mouse capture: " + state + "\n" +

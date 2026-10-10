@@ -9,7 +9,6 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/SSNamahsos/Mihani-Code/internal/agent"
-	"github.com/SSNamahsos/Mihani-Code/internal/session"
 	"github.com/SSNamahsos/Mihani-Code/internal/usage"
 )
 
@@ -147,6 +146,33 @@ func (m *Model) viewInner() string {
 }
 
 func (m *Model) headerRow() string {
+	if m.onHome() {
+		branch := m.branch
+		if branch == "" {
+			branch = "main"
+		}
+		mark := lipgloss.NewStyle().Foreground(colDim).Render("≡ ")
+		name := lipgloss.NewStyle().Foreground(colText).Render(branch)
+		path := lipgloss.NewStyle().Foreground(colFaint).Render("  " + shortPath(m.root))
+		left := mark + name + path
+		var right string
+		if m.mihaniMode {
+			right = lipgloss.NewStyle().Bold(true).Background(colRed).Foreground(colBright).Padding(0, 1).Render("⚡ MIHANI")
+		}
+		if m.updateReady() {
+			note := lipgloss.NewStyle().Foreground(colAmber).Render("⟳ " + m.updateLatest.Tag)
+			if right != "" {
+				right += " " + note
+			} else {
+				right = note
+			}
+		}
+		if right == "" {
+			return left
+		}
+		gap := maxInt(1, m.width-lipgloss.Width(left)-lipgloss.Width(right))
+		return left + strings.Repeat(" ", gap) + right
+	}
 	logo := lipgloss.NewStyle().Bold(true).Foreground(colAccent).Render("⯈ mihani")
 	version := lipgloss.NewStyle().Foreground(colFaint).Render(" " + m.version)
 	if m.updateReady() {
@@ -157,8 +183,6 @@ func (m *Model) headerRow() string {
 		modelLabel += " · effort:" + effort
 	}
 	model := lipgloss.NewStyle().Foreground(colDim).Render(modelLabel)
-	// Mihani Mode gets its own red pill so the armed state is unmissable;
-	// otherwise the header shows the current mode's color.
 	mode := currentMode(m.modeIndex)
 	pillStyle := lipgloss.NewStyle().Bold(true).
 		Background(mode.color).
@@ -180,14 +204,35 @@ func (m *Model) composerBox() string {
 	mode := currentMode(m.modeIndex)
 	border := mode.color
 	if m.mihaniMode {
-		border = colRed // armed: the composer glows red like the header pill
+		border = colRed
+	}
+	chevron := lipgloss.NewStyle().Foreground(colAccent).Bold(true).Render("› ")
+	body := chevron + m.input.View()
+	inner := maxInt(10, m.width-4)
+	if m.input.Height() <= 1 && !m.showCommands() {
+		metaPlain := m.cfg.CurrentModel
+		if effort := m.cfg.CurrentEffort(); effort != "" {
+			metaPlain += " (" + effort + ")"
+		}
+		metaPlain += " · " + mode.name
+		if m.mihaniMode {
+			metaPlain += " · mihani"
+		}
+		meta := lipgloss.NewStyle().Foreground(colFaint).Render(metaPlain)
+		if lipgloss.Width(body)+1+lipgloss.Width(meta) <= inner {
+			gap := inner - lipgloss.Width(body) - lipgloss.Width(meta)
+			if gap < 1 {
+				gap = 1
+			}
+			body += strings.Repeat(" ", gap) + meta
+		}
 	}
 	return lipgloss.NewStyle().
 		Border(boxBorder()).
 		BorderForeground(border).
 		Padding(0, 1).
 		Width(maxInt(10, m.width-2)).
-		Render(m.input.View())
+		Render(body)
 }
 
 func (m *Model) statusRow() string {
@@ -218,6 +263,14 @@ func (m *Model) statusRow() string {
 	case m.queued != "":
 		left = lipgloss.NewStyle().Foreground(colCyan).Render("… message queued")
 	default:
+		if m.onHome() {
+			id := shortID(m.sessionID)
+			if id == "" {
+				return ""
+			}
+			rightID := lipgloss.NewStyle().Foreground(colFaint).Render(id)
+			return strings.Repeat(" ", maxInt(1, m.width-lipgloss.Width(rightID))) + rightID
+		}
 		left = lipgloss.NewStyle().Foreground(colFaint).
 			Render("/ seasons · / commands · tab mode · shift+tab mihani · ↑↓/pgup scroll · esc stop")
 	}
@@ -355,98 +408,6 @@ func (m *Model) commandPalette() string {
 		Padding(0, 1).
 		Width(maxInt(30, m.width-6)).
 		Render(strings.Join(rows, "\n"))
-}
-
-func (m *Model) welcome() string {
-	mode := currentMode(m.modeIndex)
-	logo := lipgloss.NewStyle().Bold(true).Foreground(colAccent).Render("⯈ Mihani Code") +
-		lipgloss.NewStyle().Foreground(colFaint).Render("  "+m.version)
-
-	// Home page: this launch is a brand-new conversation (season).
-	seasonHeader := lipgloss.NewStyle().Bold(true).Foreground(colBright).Render("NEW SEASON") +
-		lipgloss.NewStyle().Foreground(colFaint).Render("  ·  "+shortID(m.sessionID))
-	infoRows := []string{
-		seasonHeader,
-		lipgloss.NewStyle().Foreground(colFaint).Render("workspace ") + shortPath(m.root),
-		lipgloss.NewStyle().Foreground(colFaint).Render("provider  ") + m.cfg.ProviderLabel() + " · " + m.cfg.CurrentModel,
-		lipgloss.NewStyle().Foreground(mode.color).Render("mode      ") + mode.name + " — " + mode.description,
-	}
-	mihaniState := "off — Shift+Tab arms it (tools run without asking)"
-	if m.mihaniMode {
-		mihaniState = "ON — tools run without asking (Shift+Tab disarms)"
-	}
-	infoRows = append(infoRows,
-		lipgloss.NewStyle().Foreground(colRed).Render("mihani    ")+mihaniState)
-	if m.branch != "" {
-		infoRows = append(infoRows,
-			lipgloss.NewStyle().Foreground(colFaint).Render("git       ")+m.branch)
-	}
-
-	// Count past seasons in this folder so /seasons feels discoverable.
-	seasonHint := "no previous seasons here yet"
-	if records, err := session.List(); err == nil && len(records) > 0 {
-		n := 0
-		for _, r := range records {
-			if r.Workspace == m.root {
-				n++
-			}
-		}
-		if n > 0 {
-			seasonHint = fmt.Sprintf("%d previous season(s) in this folder — type /seasons to switch", n)
-		} else {
-			seasonHint = "you have seasons in other folders — type /seasons"
-		}
-	}
-
-	keys := []string{
-		lipgloss.NewStyle().Foreground(colText).Render("/ seasons") + lipgloss.NewStyle().Foreground(colFaint).Render("   open a past conversation from this folder"),
-		lipgloss.NewStyle().Foreground(colText).Render("/ commands") + lipgloss.NewStyle().Foreground(colFaint).Render("   browse everything mihani can do"),
-		lipgloss.NewStyle().Foreground(colText).Render("tab modes") + lipgloss.NewStyle().Foreground(colFaint).Render("     build, plan, research, or ask"),
-		lipgloss.NewStyle().Foreground(colRed).Render("shift+tab") + lipgloss.NewStyle().Foreground(colFaint).Render("     Mihani Mode — tools run without asking"),
-		lipgloss.NewStyle().Foreground(colText).Render("[ ] on a message") + lipgloss.NewStyle().Foreground(colFaint).Render("  copy / fork / revert actions"),
-		lipgloss.NewStyle().Foreground(colText).Render("select text") + lipgloss.NewStyle().Foreground(colFaint).Render("    drag with your terminal's own selection"),
-	}
-
-	examples := []string{
-		"❯ explain what this project does",
-		"❯ find and fix the failing test",
-		"❯ @main.go این فایل را توضیح بده",
-		"❯ add tests to the biggest package — watch the todo list update",
-	}
-
-	section := func(title string, rows []string) string {
-		out := lipgloss.NewStyle().Bold(true).Foreground(colBright).Render(title)
-		for _, row := range rows {
-			out += "\n  " + row
-		}
-		return out
-	}
-
-	rows := []string{
-		logo,
-		"",
-		lipgloss.NewStyle().Foreground(colDim).Render("Terminal workspace for building software with AI agents."),
-	}
-	if m.updateReady() {
-		rows = append(rows,
-			"",
-			lipgloss.NewStyle().Bold(true).Foreground(colAmber).Render(
-				"✦ "+m.updateLatest.Tag+" is available — type /update to see what's new and install it"),
-		)
-	}
-	body := lipgloss.JoinVertical(lipgloss.Left,
-		append(rows,
-			"",
-			section("SEASON", infoRows),
-			lipgloss.NewStyle().Foreground(colFaint).Render("  "+seasonHint),
-			"",
-			section("QUICK KEYS", keys),
-			"",
-			section("TRY", examples),
-		)...,
-	)
-	return lipgloss.Place(maxInt(40, m.view.Width), maxInt(8, m.view.Height),
-		lipgloss.Center, lipgloss.Center, displayLines(body, 0))
 }
 
 func minInt(a, b int) int {

@@ -73,11 +73,16 @@ func TestMouseToggleEnablesSGR(t *testing.T) {
 	defer d.quit()
 	d.waitFor("first frame", func(s string) bool { return strings.TrimSpace(stripANSI(s)) != "" })
 
+	d.typeText("/mouse")
+	d.send("\r")
+	d.waitForState("mouse off", func(r probeResult) bool {
+		return strings.Contains(r.blockText, "mouse capture: off")
+	})
 	mark := len(out.String())
 	d.typeText("/mouse")
 	d.send("\r")
-	d.waitForState("mouse toggled", func(r probeResult) bool {
-		return strings.Contains(r.blockText, "mouse capture")
+	d.waitForState("mouse on", func(r probeResult) bool {
+		return strings.Contains(r.blockText, "mouse capture: on")
 	})
 	time.Sleep(400 * time.Millisecond)
 
@@ -97,12 +102,6 @@ func TestMouseToggleOffReleasesEveryMode(t *testing.T) {
 	d, out := newE2ECapture(t, 100, 30)
 	defer d.quit()
 	d.waitFor("first frame", func(s string) bool { return strings.TrimSpace(stripANSI(s)) != "" })
-
-	d.typeText("/mouse")
-	d.send("\r")
-	d.waitForState("mouse capture on", func(r probeResult) bool {
-		return strings.Contains(r.blockText, "mouse capture: on")
-	})
 
 	mark := len(out.String())
 	d.typeText("/mouse")
