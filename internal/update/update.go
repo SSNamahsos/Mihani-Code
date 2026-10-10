@@ -38,6 +38,11 @@ func ManualInstallHint() string {
 // releasesBase is the API root; a var so tests can point it at a local server.
 var releasesBase = "https://api.github.com/repos/" + Repo
 
+// webLatestURL is the public releases page. It is not part of the REST API,
+// so it still works after api.github.com answers 403 (the unauthenticated
+// limit is 60 requests an hour, and a shared address burns that quickly).
+var webLatestURL = "https://github.com/" + Repo + "/releases/latest"
+
 func releasesURL() string { return releasesBase + "/releases/latest" }
 
 // rawBase is the raw.githubusercontent root for the CHANGELOG read.
@@ -141,10 +146,22 @@ type ghRelease struct {
 	} `json:"assets"`
 }
 
-// Latest fetches the newest published release for Repo. Transient network
-// failures are retried, and an exhausted retry reports the manual installer
-// instead of a raw timeout.
+// Latest fetches the newest published release for Repo. The REST API is tried
+// first. When it is rate-limited or unreachable, the public releases page is
+// used instead — that page is not counted against the 60-request API limit,
+// which is what made /update report "check failed" on a busy network.
 func Latest(ctx context.Context) (*Release, error) {
+	rel, err := latestFromAPI(ctx)
+	if err == nil {
+		return rel, nil
+	}
+	if rel, webErr := latestFromWeb(ctx); webErr == nil && rel != nil && rel.Tag != "" {
+		return rel, nil
+	}
+	return nil, err
+}
+
+func latestFromAPI(ctx context.Context) (*Release, error) {
 	status, body, err := fetchWithRetry(ctx, releasesURL(), "application/vnd.github+json", checkAttempts)
 	if err != nil {
 		return nil, unreachableError("update check", err)
@@ -152,6 +169,8 @@ func Latest(ctx context.Context) (*Release, error) {
 	switch {
 	case status == http.StatusNotFound:
 		return nil, fmt.Errorf("no published release found for %s", Repo)
+	case status == http.StatusForbidden || status == http.StatusTooManyRequests:
+		return nil, fmt.Errorf("GitHub rate limit reached while checking for updates — install manually: %s", ManualInstallHint())
 	case status != http.StatusOK:
 		return nil, fmt.Errorf("github returned %d while checking for updates", status)
 	}
@@ -172,6 +191,82 @@ func Latest(ctx context.Context) (*Release, error) {
 		return nil, fmt.Errorf("release response had no tag")
 	}
 	return r, nil
+}
+
+func latestFromWeb(ctx context.Context) (*Release, error) {
+	if webLatestURL == "" {
+		return nil, fmt.Errorf("web update check disabled")
+	}
+	attemptCtx, cancel := context.WithTimeout(ctx, checkTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(attemptCtx, http.MethodGet, webLatestURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "mihani-code-updater")
+	req.Header.Set("Accept", "text/html")
+	client := &http.Client{Timeout: checkTimeout}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	final := ""
+	if resp.Request != nil && resp.Request.URL != nil {
+		final = resp.Request.URL.String()
+	}
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusFound {
+		return nil, fmt.Errorf("github releases page returned %d", resp.StatusCode)
+	}
+	tag := tagFromURL(final)
+	if tag == "" && readErr == nil {
+		tag = tagFromURL(string(body))
+	}
+	if tag == "" {
+		return nil, fmt.Errorf("could not read the latest release from GitHub")
+	}
+	return releaseFromTag(tag), nil
+}
+
+func tagFromURL(s string) string {
+	const marker = "/releases/tag/"
+	i := strings.LastIndex(s, marker)
+	if i < 0 {
+		return ""
+	}
+	tag := s[i+len(marker):]
+	if j := strings.IndexAny(tag, "\"'?# \t\r\n<&"); j >= 0 {
+		tag = tag[:j]
+	}
+	tag = strings.Trim(tag, "/")
+	if tag == "" || strings.Contains(tag, "/") {
+		return ""
+	}
+	return tag
+}
+
+func releaseFromTag(tag string) *Release {
+	r := &Release{
+		Tag:        tag,
+		Name:       tag,
+		URL:        "https://github.com/" + Repo + "/releases/tag/" + tag,
+		AssetSizes: map[string]int64{},
+	}
+	for _, name := range knownAssets() {
+		r.Assets = append(r.Assets, "https://github.com/"+Repo+"/releases/download/"+tag+"/"+name)
+	}
+	return r
+}
+
+func knownAssets() []string {
+	return []string{
+		"mihani-windows-amd64.exe",
+		"mihani-linux-amd64",
+		"mihani-linux-arm64",
+		"mihani-darwin-amd64",
+		"mihani-darwin-arm64",
+	}
 }
 
 // Newer reports whether candidate (a tag like "v0.2.18") is strictly newer

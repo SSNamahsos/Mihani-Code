@@ -19,9 +19,27 @@ function Add-ToUserPath([string]$dir) {
     }
 }
 
+function Get-LatestRelease {
+    try {
+        return Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/latest" -Headers @{ "User-Agent" = "mihani-code-updater" }
+    } catch {
+        $page = Invoke-WebRequest -Uri "https://github.com/$repo/releases/latest" -MaximumRedirection 5 -UseBasicParsing -Headers @{ "User-Agent" = "mihani-code-updater" }
+        $final = $page.BaseResponse.ResponseUri.AbsoluteUri
+        if ($final -notmatch "/releases/tag/(v[^/?#]+)") {
+            throw "could not read the latest release tag"
+        }
+        $tag = $Matches[1]
+        $url = "https://github.com/$repo/releases/download/$tag/$assetName"
+        return [pscustomobject]@{
+            tag_name = $tag
+            assets   = @([pscustomobject]@{ name = $assetName; browser_download_url = $url; size = 0 })
+        }
+    }
+}
+
 Write-Host "Installing Mihani Code..."
 try {
-    $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/latest"
+    $release = Get-LatestRelease
     $asset = $release.assets | Where-Object { $_.name -eq $assetName } | Select-Object -First 1
     if (-not $asset) { throw "asset $assetName not found in release $($release.tag_name)" }
     $tmp = Join-Path $env:TEMP ("mihani-install-" + [guid]::NewGuid().ToString() + ".exe")

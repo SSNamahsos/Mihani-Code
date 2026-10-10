@@ -2,6 +2,11 @@
 
 All notable changes to Mihani Code are documented here.
 
+## v1.0.1
+
+### Fixed
+- **`/update` reported "check failed" once GitHub's API rate limit was used up.** The check now reads the public releases page when `api.github.com` answers 403, and still finds the new version and its download. The install scripts use the same fallback.
+
 ## v1.0.0
 
 ### Added

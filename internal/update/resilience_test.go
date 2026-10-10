@@ -49,7 +49,12 @@ func TestLatestUnreachableErrorIsActionable(t *testing.T) {
 	srv.Close() // nothing is listening: connection refused
 	old := releasesBase
 	releasesBase = srv.URL
-	defer func() { releasesBase = old }()
+	oldWeb := webLatestURL
+	webLatestURL = ""
+	defer func() {
+		releasesBase = old
+		webLatestURL = oldWeb
+	}()
 
 	_, err := Latest(context.Background())
 	if err == nil {
@@ -61,6 +66,45 @@ func TestLatestUnreachableErrorIsActionable(t *testing.T) {
 	}
 	if !strings.Contains(msg, "install.ps1") && !strings.Contains(msg, "install.sh") {
 		t.Fatalf("error should include the manual installer, got: %v", msg)
+	}
+}
+
+func TestLatestUsesWebPageWhenAPIIsRateLimited(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/releases/latest":
+			http.Redirect(w, r, "/releases/tag/v1.2.3", http.StatusFound)
+		case "/releases/tag/v1.2.3":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(`<html><link rel="canonical" href="https://github.com/SSNamahsos/Mihani-Code/releases/tag/v1.2.3"></html>`))
+		default:
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"message":"API rate limit exceeded"}`))
+		}
+	}))
+	defer srv.Close()
+
+	old := releasesBase
+	oldWeb := webLatestURL
+	releasesBase = srv.URL + "/api"
+	webLatestURL = srv.URL + "/releases/latest"
+	defer func() {
+		releasesBase = old
+		webLatestURL = oldWeb
+	}()
+
+	rel, err := Latest(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rel.Tag != "v1.2.3" {
+		t.Fatalf("tag = %q", rel.Tag)
+	}
+	if AssetForURL(rel) == "" {
+		t.Fatalf("no download url for this platform in %#v", rel.Assets)
+	}
+	if !strings.Contains(AssetForURL(rel), "/releases/download/v1.2.3/") {
+		t.Fatalf("download url = %s", AssetForURL(rel))
 	}
 }
 
