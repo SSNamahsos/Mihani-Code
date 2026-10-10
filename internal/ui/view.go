@@ -19,7 +19,7 @@ func (m *Model) relayout() {
 	if m.width == 0 || m.height == 0 {
 		return
 	}
-	m.view.Width = maxInt(20, m.width-2)
+	m.view.Width = maxInt(20, m.width-3)
 	m.view.Height = maxInt(3, m.height-1-m.composerHeight()-1-m.paletteHeight())
 	if m.updateOpen {
 		w := m.updateBoxWidth() - 6
@@ -132,7 +132,7 @@ func (m *Model) viewInner() string {
 	if len(m.blocks) == 0 && !m.busy && m.queued == "" {
 		b.WriteString(m.welcome())
 	} else {
-		b.WriteString(m.view.View())
+		b.WriteString(m.transcriptView())
 	}
 	b.WriteString("\n")
 	if m.showCommands() {
@@ -143,6 +143,87 @@ func (m *Model) viewInner() string {
 	b.WriteString("\n")
 	b.WriteString(m.statusRow())
 	return b.String()
+}
+
+func (m *Model) transcriptView() string {
+	body := m.view.View()
+	bar := m.scrollBar()
+	if bar == "" {
+		return body
+	}
+	return lipgloss.JoinHorizontal(lipgloss.Top, body, bar)
+}
+
+func (m *Model) scrollBar() string {
+	h := m.view.Height
+	if h <= 0 || len(m.blocks) == 0 {
+		return ""
+	}
+	total := m.view.TotalLineCount()
+	track := lipgloss.NewStyle().Foreground(colBorder).Render("│")
+	thumbStyle := lipgloss.NewStyle().Foreground(colAccent).Render("┃")
+	lines := make([]string, h)
+	if total <= h {
+		for i := range lines {
+			lines[i] = track
+		}
+		return strings.Join(lines, "\n")
+	}
+	thumb := h * h / total
+	if thumb < 1 {
+		thumb = 1
+	}
+	if thumb > h {
+		thumb = h
+	}
+	maxOff := total - h
+	if maxOff < 1 {
+		maxOff = 1
+	}
+	top := m.view.YOffset * (h - thumb) / maxOff
+	if top < 0 {
+		top = 0
+	}
+	if top > h-thumb {
+		top = h - thumb
+	}
+	for i := 0; i < h; i++ {
+		if i >= top && i < top+thumb {
+			lines[i] = thumbStyle
+		} else {
+			lines[i] = track
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (m *Model) onScrollBar(x, y int) bool {
+	if len(m.blocks) == 0 || m.view.Height <= 0 {
+		return false
+	}
+	if y < 1 || y >= 1+m.view.Height {
+		return false
+	}
+	return x >= m.view.Width
+}
+
+func (m *Model) scrollToBar(y int) {
+	h := m.view.Height
+	total := m.view.TotalLineCount()
+	if h <= 1 || total <= h {
+		return
+	}
+	row := y - 1
+	if row < 0 {
+		row = 0
+	}
+	if row > h-1 {
+		row = h - 1
+	}
+	off := row * (total - h) / (h - 1)
+	m.view.SetYOffset(off)
+	m.stickBottom = m.view.AtBottom()
+	m.refreshView()
 }
 
 func (m *Model) headerRow() string {
@@ -258,6 +339,9 @@ func (m *Model) statusRow() string {
 				label += " · effort:" + effort
 			}
 		}
+		if strings.HasPrefix(label, "thinking") {
+			label = "planning the next step" + strings.TrimPrefix(label, "thinking")
+		}
 		left = lipgloss.NewStyle().Foreground(colAccent).
 			Render(fmt.Sprintf("%s %s", m.spinnerGlyph(), label))
 	case m.queued != "":
@@ -272,7 +356,7 @@ func (m *Model) statusRow() string {
 			return strings.Repeat(" ", maxInt(1, m.width-lipgloss.Width(rightID))) + rightID
 		}
 		left = lipgloss.NewStyle().Foreground(colFaint).
-			Render("/ seasons · / commands · tab mode · shift+tab mihani · ↑↓/pgup scroll · esc stop")
+			Render("drag or right-click copies · ↑↓ scroll · esc stop")
 	}
 	window := m.cfg.ContextWindow
 	if window <= 0 {

@@ -1,12 +1,16 @@
 package ui
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
+	"github.com/SSNamahsos/Mihani-Code/internal/agent"
 	"github.com/SSNamahsos/Mihani-Code/internal/config"
+	"github.com/SSNamahsos/Mihani-Code/internal/tools"
 )
 
 func TestHomeMenuClickQuits(t *testing.T) {
@@ -40,6 +44,68 @@ func TestHomeMenuClickQuits(t *testing.T) {
 	cmd := m.mouseRelease(tea.MouseMsg{X: x, Y: hit.row, Button: tea.MouseButtonLeft, Action: tea.MouseActionRelease})
 	if cmd == nil || !m.quitting {
 		t.Fatalf("clicking Quit did not quit (quitting=%v cmd=%v)", m.quitting, cmd != nil)
+	}
+}
+
+func TestLogoIsASolidMark(t *testing.T) {
+	plain := stripANSI(logoBlock())
+	lines := strings.Split(plain, "\n")
+	if len(lines) < 7 {
+		t.Fatalf("logo should read as a mark, got %d lines", len(lines))
+	}
+	if strings.Contains(plain, "#") {
+		t.Fatalf("logo still uses hash blocks:\n%s", plain)
+	}
+	width := lipgloss.Width(lines[0])
+	for _, line := range lines {
+		if lipgloss.Width(line) != width {
+			t.Fatalf("logo line widths differ: %q vs %d\n%s", line, width, plain)
+		}
+	}
+}
+
+func TestAskAnswerStopsTheSpinner(t *testing.T) {
+	m := newTestModel(100, 40)
+	m.busy = true
+	m.blocks = append(m.blocks, &block{
+		kind: blockTool, label: tools.ToolAskUser, status: statusRunning, detail: "Which DB?",
+	})
+	m.activeTool = 0
+	ans := make(chan string, 1)
+	m.handle(agent.Event{Kind: "ask", Text: "Which DB?", Input: map[string]any{
+		"question": "Which DB?",
+		"options":  []any{"postgres", "sqlite"},
+	}, Answer: ans})
+	_, _, _ = m.handleKey(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.blocks[0].status != statusDone {
+		t.Fatalf("ask card still loading: %s", m.blocks[0].status)
+	}
+	if !strings.Contains(m.blocks[0].content, "postgres") {
+		t.Fatalf("answer not shown on the card: %q", m.blocks[0].content)
+	}
+	if m.activity != "continuing with your answer" {
+		t.Fatalf("activity = %q", m.activity)
+	}
+	select {
+	case got := <-ans:
+		if got != "postgres" {
+			t.Fatalf("delivered %q", got)
+		}
+	default:
+		t.Fatal("answer was not delivered")
+	}
+}
+
+func TestScrollbarRendersWhenTranscriptOverflows(t *testing.T) {
+	m := newTestModel(80, 24)
+	m.relayout()
+	for i := 0; i < 40; i++ {
+		m.appendBlock(&block{kind: blockAssistant, content: fmt.Sprintf("row %d of a long transcript", i), finalized: true})
+	}
+	m.refreshView()
+	view := stripANSI(m.transcriptView())
+	if !strings.Contains(view, "┃") {
+		t.Fatalf("scrollbar missing from the transcript:\n%s", view)
 	}
 }
 

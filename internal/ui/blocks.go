@@ -178,11 +178,9 @@ func (b *block) renderAssistant(w int, spinnerChar string) string {
 // renderThinking shows live model reasoning in a dimmed, clearly secondary
 // block so it never competes with the actual answer.
 func (b *block) renderThinking(w int, spinnerChar string) string {
+	_ = spinnerChar
 	header := lipgloss.NewStyle().Foreground(colFaint).Bold(true).
-		Render("✻ thinking")
-	if !b.finalized && spinnerChar != "" {
-		header += " " + lipgloss.NewStyle().Foreground(colFaint).Render(spinnerChar)
-	}
+		Render("thinking")
 	body := lipgloss.NewStyle().Foreground(colFaint).Italic(true).
 		Render(wrap(b.content, w-4))
 	out := header + "\n" + indentBlock(body, 2)
@@ -308,7 +306,7 @@ func (b *block) renderTodo(w int, spinnerChar string) string {
 		}
 		header = lipgloss.NewStyle().Bold(true).Foreground(colAmber).Render("☑ todos") + spin
 	} else {
-		summary := lipgloss.NewStyle().Foreground(colFaint).Render(" "+b.detail)
+		summary := lipgloss.NewStyle().Foreground(colFaint).Render(" " + b.detail)
 		header = lipgloss.NewStyle().Bold(true).Foreground(colGreen).Render("☑ todos") + summary
 	}
 	var body strings.Builder
