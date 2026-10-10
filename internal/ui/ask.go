@@ -5,6 +5,8 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+
+	"github.com/SSNamahsos/Mihani-Code/internal/tools"
 )
 
 // Ask-user flow: the agent pauses mid-turn and the model's question is shown
@@ -43,13 +45,28 @@ func (m *Model) handleAsk(question string, input map[string]any, answer chan str
 
 // answerAsk delivers the user's answer and clears the question state.
 func (m *Model) answerAsk(answer string) {
-	if m.pendingAsk != nil {
-		m.pendingAsk <- answer
+	if m.activeTool >= 0 && m.activeTool < len(m.blocks) {
+		b := m.blocks[m.activeTool]
+		if tools.Normalize(b.label) == tools.ToolAskUser {
+			b.status = statusDone
+			b.finalized = true
+			b.content = "Answered: " + answer
+			b.invalidate()
+			m.activeTool = -1
+		}
+	}
+	if ch := m.pendingAsk; ch != nil {
+		select {
+		case ch <- answer:
+		default:
+		}
 	}
 	m.clearAsk()
 	if m.busy {
-		m.status = "working"
+		m.activity = "continuing with your answer"
+		m.status = m.activity
 	} else {
+		m.activity = ""
 		m.status = "ready"
 	}
 	m.refreshView()

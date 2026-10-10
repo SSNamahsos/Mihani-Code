@@ -252,6 +252,8 @@ type Model struct {
 	homePress string
 
 	blockLines []int // rendered row count per transcript block (for hit-testing)
+	blockGap   []int // blank rows before each block
+	scrollDrag bool
 	// renderedLines is the latest styled transcript (full content, pre-scroll)
 	// kept so selection highlight and copy work in content coordinates.
 	renderedLines []string
@@ -666,6 +668,8 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case x.Action == tea.MouseActionPress && x.Button == tea.MouseButtonWheelDown:
 			m.scrollDown(3)
 			m.extendSelection(3)
+		case x.Button == tea.MouseButtonRight && x.Action == tea.MouseActionPress:
+			m.copyBlockAt(x.Y)
 		case x.Button == tea.MouseButtonLeft && x.Action == tea.MouseActionPress:
 			m.mousePress(x)
 		case x.Button == tea.MouseButtonLeft && x.Action == tea.MouseActionRelease:
@@ -827,6 +831,10 @@ func (m *Model) handleKey(x tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 
 	switch {
 	case key == "ctrl+c":
+		if m.selOn && m.selDrag {
+			m.copyArmedSelection()
+			return m, tick(), true
+		}
 		if m.connectOpen {
 			m.closeConnect()
 			return m, nil, true
@@ -982,6 +990,14 @@ func (m *Model) handleKey(x tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 			return m, nil, true
 		}
 		return m, m.activateHome("quit"), true
+
+	case key == "ctrl+shift+c":
+		if m.selOn && m.selDrag {
+			m.copyArmedSelection()
+		} else if cmd := m.copyLastReply(); cmd != nil {
+			return m, cmd, true
+		}
+		return m, tick(), true
 
 	case key == "ctrl+y":
 		if cmd := m.copyLastReply(); cmd != nil {
@@ -2050,6 +2066,10 @@ func (m *Model) handle(e agent.Event) {
 			b.finalized = true
 			b.invalidate()
 			m.activeTool = -1
+			if m.busy {
+				m.activity = "planning the next step"
+				m.status = m.activity
+			}
 			m.refreshView()
 		}
 
@@ -2166,17 +2186,22 @@ func truncatePreview(preview string) string {
 }
 
 func (m *Model) refreshView() {
-	w := maxInt(20, m.width-2)
+	w := m.view.Width
+	if w < 20 {
+		w = maxInt(20, m.width-3)
+	}
 	rendered := make([]string, 0, len(m.blocks))
 	m.blockLines = m.blockLines[:0]
+	m.blockGap = m.blockGap[:0]
 	prevKind := blockKind(-1)
 	for _, b := range m.blocks {
 		text := b.render(w, m.spinnerGlyph())
+		gap := 0
 		if len(rendered) > 0 && !(prevKind == blockTool && b.kind == blockTool) {
-			// every block is separated by exactly one blank line
 			rendered = append(rendered, "")
-			m.blockLines = append(m.blockLines, 1) // the separator row itself
+			gap = 1
 		}
+		m.blockGap = append(m.blockGap, gap)
 		m.blockLines = append(m.blockLines, strings.Count(text, "\n")+1)
 		rendered = append(rendered, text)
 		prevKind = b.kind
@@ -2200,8 +2225,20 @@ func (m *Model) blockAtScreenY(y int) int {
 	}
 	target := m.view.YOffset + contentRow
 	cum := 0
-	for i, lines := range m.blockLines {
+	for i := range m.blocks {
+		gap := 0
+		if i < len(m.blockGap) {
+			gap = m.blockGap[i]
+		}
+		cum += gap
+		lines := 0
+		if i < len(m.blockLines) {
+			lines = m.blockLines[i]
+		}
 		if target < cum+lines {
+			if target < cum {
+				return -1
+			}
 			return i
 		}
 		cum += lines
@@ -2221,10 +2258,7 @@ func (m *Model) lineAtScreenY(y int) int {
 // action menu.
 func (m *Model) nearUserMessage(y int) int {
 	idx := m.blockAtScreenY(y)
-	if idx < 0 || idx >= len(m.blocks) {
-		return -1
-	}
-	if m.blocks[idx].kind == blockUser {
+	if idx >= 0 && idx < len(m.blocks) && m.blocks[idx].kind == blockUser {
 		return idx
 	}
 	const maxGap = 6
@@ -2232,23 +2266,32 @@ func (m *Model) nearUserMessage(y int) int {
 	best, bestGap := -1, maxGap+1
 	cum := 0
 	for i, b := range m.blocks {
+		gap := 0
+		if i < len(m.blockGap) {
+			gap = m.blockGap[i]
+		}
+		cum += gap
 		start := cum
-		cum += m.blockLines[i]
+		lines := 0
+		if i < len(m.blockLines) {
+			lines = m.blockLines[i]
+		}
+		cum += lines
 		if b.kind != blockUser {
 			continue
 		}
 		end := cum - 1
-		var gap int
+		var dist int
 		switch {
 		case clickLine < start:
-			gap = start - clickLine
+			dist = start - clickLine
 		case clickLine > end:
-			gap = clickLine - end
+			dist = clickLine - end
 		default:
-			gap = 0
+			dist = 0
 		}
-		if gap < bestGap {
-			best, bestGap = i, gap
+		if dist < bestGap {
+			best, bestGap = i, dist
 		}
 	}
 	return best

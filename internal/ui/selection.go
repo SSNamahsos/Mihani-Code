@@ -108,6 +108,12 @@ func (m *Model) contentRowOf(y int) int {
 }
 
 func (m *Model) mousePress(x tea.MouseMsg) {
+	if m.onScrollBar(x.X, x.Y) {
+		m.clearSelection()
+		m.scrollDrag = true
+		m.scrollToBar(x.Y)
+		return
+	}
 	if id := m.homeHitAt(x.X, x.Y); id != "" {
 		m.clearSelection()
 		m.homePress = id
@@ -127,6 +133,10 @@ func (m *Model) mousePress(x tea.MouseMsg) {
 }
 
 func (m *Model) mouseMove(x tea.MouseMsg) {
+	if m.scrollDrag {
+		m.scrollToBar(x.Y)
+		return
+	}
 	if !m.selOn {
 		return
 	}
@@ -213,6 +223,11 @@ func (m *Model) moveSelectionHead(delta int) {
 }
 
 func (m *Model) mouseRelease(x tea.MouseMsg) tea.Cmd {
+	if m.scrollDrag {
+		m.scrollDrag = false
+		m.scrollToBar(x.Y)
+		return nil
+	}
 	if m.homePress != "" {
 		id := m.homePress
 		m.homePress = ""
@@ -226,22 +241,115 @@ func (m *Model) mouseRelease(x tea.MouseMsg) tea.Cmd {
 	}
 	wasDrag := m.selDrag
 	a, h := m.selA, m.selH
-	m.clearSelection()
 	if !wasDrag {
-		// No movement: treat as a click. The menu opens even mid-turn; the
-		// destructive actions (revert/fork) guard themselves on m.busy.
+		m.clearSelection()
 		if b := m.nearUserMessage(x.Y); b >= 0 {
 			m.openMessageMenu(b)
 		}
 		return nil
 	}
-	text := m.selectedText(a, h)
+	m.copyRange(a, h)
+	m.clearSelection()
+	return nil
+}
+
+func (m *Model) copyArmedSelection() {
+	if !m.selOn {
+		return
+	}
+	m.copyRange(m.selA, m.selH)
+	m.clearSelection()
+}
+
+func (m *Model) copyBlockAt(y int) {
+	idx := m.blockAtScreenY(y)
+	if idx < 0 || idx >= len(m.blocks) {
+		m.notify("nothing there to copy")
+		return
+	}
+	m.writeClipboard(m.blockPlain(idx))
+}
+
+func (m *Model) copyRange(a, h selPos) {
+	text := strings.TrimSpace(m.selectedText(a, h))
+	if !usefulCopy(text) {
+		if alt := strings.TrimSpace(m.blockTextBetween(a.row, h.row)); alt != "" {
+			text = alt
+		}
+	}
+	m.writeClipboard(text)
+}
+
+func (m *Model) blockTextBetween(r1, r2 int) string {
+	if r1 > r2 {
+		r1, r2 = r2, r1
+	}
+	var parts []string
+	seen := map[int]bool{}
+	for row := r1; row <= r2; row++ {
+		idx := m.blockIndexAtContentRow(row)
+		if idx < 0 || seen[idx] {
+			continue
+		}
+		seen[idx] = true
+		if text := m.blockPlain(idx); text != "" {
+			parts = append(parts, text)
+		}
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+func (m *Model) blockPlain(idx int) string {
+	if idx < 0 || idx >= len(m.blocks) {
+		return ""
+	}
+	b := m.blocks[idx]
+	text := strings.TrimSpace(b.content)
 	if text == "" {
-		return nil
+		text = strings.TrimSpace(b.detail)
+	}
+	return text
+}
+
+func (m *Model) blockIndexAtContentRow(target int) int {
+	cum := 0
+	for i := range m.blocks {
+		gap := 0
+		if i < len(m.blockGap) {
+			gap = m.blockGap[i]
+		}
+		cum += gap
+		lines := 0
+		if i < len(m.blockLines) {
+			lines = m.blockLines[i]
+		}
+		if target >= cum && target < cum+lines {
+			return i
+		}
+		cum += lines
+	}
+	return -1
+}
+
+func usefulCopy(text string) bool {
+	for _, r := range text {
+		if r == ' ' || r == '\n' || r == '\t' || strings.ContainsRune("│┃─┌┐└┘╭╮╯╰╮╭▶▾▸▾·", r) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func (m *Model) writeClipboard(text string) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		m.notify("nothing there to copy")
+		return
 	}
 	if err := clipboard.WriteAll(text); err != nil {
 		m.notify("Clipboard unavailable: " + err.Error())
-		return nil
+		return
 	}
 	lines := strings.Count(text, "\n") + 1
 	if lines == 1 {
@@ -249,7 +357,6 @@ func (m *Model) mouseRelease(x tea.MouseMsg) tea.Cmd {
 	} else {
 		m.notify(fmt.Sprintf("Copied %d line(s) to clipboard", lines))
 	}
-	return nil
 }
 
 func (m *Model) clearSelection() {

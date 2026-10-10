@@ -2,6 +2,17 @@
 
 All notable changes to Mihani Code are documented here.
 
+## v1.0.2
+
+### Fixed
+- **Text can be copied again.** Drag across a message and release to copy it. Right-click copies that message. `Ctrl+Shift+C` copies Mihani's last reply. A drag that only hits a card border still copies the message text.
+- **The transcript has a scrollbar.** It sits on the right. Click or drag it to jump. The wheel and arrow keys still scroll.
+- **Answering a question no longer leaves its card spinning.** `Mihani_Ask_User` shows your answer and stops that loader as soon as you reply. The status line says it is continuing with your answer.
+- **The unnamed loader between shell commands is labeled.** After a command finishes, the gap says "planning the next step" instead of looking like another task stuck loading. Reasoning text no longer carries its own spinner.
+
+### Changed
+- The home-screen mark is a red sphere with a bright ring and arrows, in place of the earlier hash drawing.
+
 ## v1.0.1
 
 ### Fixed
