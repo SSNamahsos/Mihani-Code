@@ -2,6 +2,17 @@
 
 All notable changes to Mihani Code are documented here.
 
+## v1.0.3
+
+### Fixed
+- **The context token count stopped forgetting your session.** The number in the status line is now the size of the conversation Mihani is actually holding. It used to be overwritten by whatever the endpoint reported for the last request, and those reports are unreliable: an endpoint that bills only the uncached part of the prompt answers ~1k tokens for a session holding 150k, and a closing usage line that leaves `prompt_tokens` out resets the count to the length of the reply alone. That is why it sat near 10k and then dropped to 1k after an answer, as if the AI had forgotten everything — the conversation was always intact, only the reading was wrong. Tool call arguments and tool schemas are counted too, so a session that writes large files no longer reads as nearly empty.
+- **The count climbs while the AI is thinking.** It changed only when a request finished, so a long thinking run looked frozen at the previous number. It now moves as the reply streams, including while Mihani is writing a file through a tool.
+- **Long thinking runs are no longer cut off at three minutes.** Every request carried a hard 3-minute deadline that killed a healthy stream mid-reply and sent the app into "reconnecting". Mihani now waits as long as the model keeps sending data, and drops a stream only after it has genuinely gone quiet for 90 seconds — saying the model stopped sending, rather than failing silently into a retry.
+- **A reconnect reads honestly.** The partial work of a dropped attempt is still rewound so the prompt is not sent twice, but the meter is re-derived from the history that remains instead of jumping between 10k and 8k.
+- **`/compact`, resume, revert, fork and `/clear` update the meter** to the history you are left with, instead of showing the old session's number until the next reply finished.
+- **A small context window is respected.** History was compacted against a fixed size written for a 200k-token model, so a model with a smaller window received requests it rejected — which looked like the connection dropping over and over. The budget now follows the context window in `/settings`.
+- **Plain-chat providers stopped re-sending the tool catalog.** On endpoints without native tool calling, the system prompt and tool list were appended again on every turn and every retry, growing the real context by thousands of tokens each time.
+
 ## v1.0.2
 
 ### Fixed

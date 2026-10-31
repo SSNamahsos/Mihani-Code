@@ -346,9 +346,15 @@ func (m *Model) restore(record session.Record) bool {
 	}
 	m.sessionID = firstNonEmptyStr(record.ID, m.sessionID)
 	m.agent.Restore(record.History)
+	m.syncContext()
 	replayTranscript(m, record.History)
 	return true
 }
+
+// syncContext pulls the context count from the agent into the status row. A
+// resume, revert or fork rewrites the history outside any request, so no usage
+// event is on its way to update the meter by itself.
+func (m *Model) syncContext() { m.tokens = m.agent.Tokens() }
 
 func replayTranscript(m *Model, history []map[string]any) {
 	for _, msg := range history {
@@ -1590,6 +1596,7 @@ func (m *Model) doRevert(idx int) {
 	if cut <= len(m.agent.History()) {
 		m.agent.Restore(m.agent.History()[:cut])
 	}
+	m.syncContext()
 
 	m.blocks = append([]*block{}, m.blocks[:idx]...)
 	m.activeAssistant, m.activeTool, m.activeThinking = -1, -1, -1
@@ -1645,6 +1652,7 @@ func (m *Model) doFork(idx int) {
 	if cut <= len(history) {
 		m.agent.Restore(history[:cut])
 	}
+	m.syncContext()
 	m.blocks = append([]*block{}, m.blocks[:idx]...)
 	m.activeAssistant, m.activeTool, m.activeThinking = -1, -1, -1
 	m.activeRaw.Reset()
