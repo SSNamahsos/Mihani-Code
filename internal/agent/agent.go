@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/SSNamahsos/Mihani-Code/internal/config"
@@ -63,7 +64,7 @@ type Agent struct {
 
 func (a *Agent) Reset()                           { a.history = nil; a.tokens = 0 }
 func (a *Agent) History() []map[string]any        { return a.history }
-func (a *Agent) Restore(history []map[string]any) { a.history = history }
+func (a *Agent) Restore(history []map[string]any) { a.history = history; a.recount() }
 func (a *Agent) Tokens() int                      { return a.tokens }
 
 // TrimHistory reverts the stored conversation to n entries, dropping the
@@ -74,8 +75,15 @@ func (a *Agent) TrimHistory(n int) {
 	}
 	if n < len(a.history) {
 		a.history = a.history[:n]
+		a.recount()
 	}
 }
+
+// recount re-derives the context meter from the history actually stored. It
+// runs whenever history shrinks — a reconnect rewind, /compact, a resume — so
+// the meter follows the conversation instead of keeping the count of a request
+// that no longer describes it.
+func (a *Agent) recount() { a.tokens = a.historyTokens() }
 
 func (a *Agent) iterations() int {
 	if a.MaxIterations > 0 {
@@ -90,7 +98,6 @@ func (a *Agent) Send(ctx context.Context, prompt, mode string, approve func(stri
 		return ctx.Err()
 	}
 	pricing.SetOverrides(a.Cfg.Pricing)
-	a.tokens += estimateTokens(prompt)
 	a.mode = strings.ToLower(mode)
 	a.lengthNudges = 0  // continuation budget is per turn
 	a.proseNudges = 0   // prose-dump nudge budget is per turn
@@ -251,7 +258,9 @@ func (a *Agent) openAIRequest(ctx context.Context, p config.Provider, useTools b
 	if base == "" {
 		base = "https://api.openai.com/v1"
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/chat/completions", bytes.NewReader(b))
+	watch, streamCtx := newIdleWatch(ctx)
+	defer watch.stop()
+	req, err := http.NewRequestWithContext(streamCtx, http.MethodPost, base+"/chat/completions", bytes.NewReader(b))
 	if err != nil {
 		return nil, nil, 0, 0, 0, err
 	}
@@ -261,7 +270,7 @@ func (a *Agent) openAIRequest(ctx context.Context, p config.Provider, useTools b
 	}
 	resp, err := a.client().Do(req)
 	if err != nil {
-		return nil, nil, 0, 0, 0, classifyTransportError(ctx, err)
+		return nil, nil, 0, 0, 0, classifyStream(watch, ctx, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
@@ -276,8 +285,9 @@ func (a *Agent) openAIRequest(ctx context.Context, p config.Provider, useTools b
 	var content strings.Builder
 	calls := map[int]*toolCallState{}
 	promptTokens, completionTokens, totalTokens := 0, 0, 0
-	responseChars := 0
-	scanner := bufio.NewScanner(resp.Body)
+	responseChars, argsChars := 0, 0
+	meter := a.newStreamMeter()
+	scanner := bufio.NewScanner(beatingReader{reader: resp.Body, watch: watch})
 	scanner.Buffer(make([]byte, 4096), 1024*1024)
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -315,9 +325,17 @@ func (a *Agent) openAIRequest(ctx context.Context, p config.Provider, useTools b
 		if json.Unmarshal([]byte(data), &chunk) != nil {
 			continue
 		}
-		if chunk.Usage.TotalTokens > 0 || chunk.Usage.PromptTokens > 0 {
+		// Keep every field the chunk actually carries. Assigning all three at
+		// once let a closing usage chunk that reports only completion tokens
+		// wipe prompt_tokens to zero, and the meter then read as if the whole
+		// conversation had been dropped.
+		if chunk.Usage.PromptTokens > 0 {
 			promptTokens = chunk.Usage.PromptTokens
+		}
+		if chunk.Usage.CompletionTokens > 0 {
 			completionTokens = chunk.Usage.CompletionTokens
+		}
+		if chunk.Usage.TotalTokens > 0 {
 			totalTokens = chunk.Usage.TotalTokens
 		}
 		if len(chunk.Choices) == 0 {
@@ -350,10 +368,12 @@ func (a *Agent) openAIRequest(ctx context.Context, p config.Provider, useTools b
 				state.Name = deltaCall.Function.Name
 			}
 			state.Arguments += deltaCall.Function.Arguments
+			argsChars += len(deltaCall.Function.Arguments)
 		}
+		meter.update(responseChars+argsChars, emit)
 	}
 	if err := scanner.Err(); err != nil {
-		return nil, nil, 0, 0, 0, err
+		return nil, nil, 0, 0, 0, classifyStream(watch, ctx, err)
 	}
 	assistant := map[string]any{"role": "assistant", "content": nil}
 	if content.Len() > 0 {
@@ -390,7 +410,13 @@ func (a *Agent) openAIRequest(ctx context.Context, p config.Provider, useTools b
 	if totalTokens == 0 {
 		totalTokens = promptTokens + completionTokens
 	}
-	return assistant, result, promptTokens, completionTokens, responseChars, nil
+	// A provider that reports only the grand total still gets its prompt size
+	// recovered from it, instead of the turn being metered as an empty
+	// conversation with a short reply.
+	if promptTokens == 0 && totalTokens > completionTokens {
+		promptTokens = totalTokens - completionTokens
+	}
+	return assistant, result, promptTokens, completionTokens, responseChars + argsChars, nil
 }
 
 type toolCallState struct{ ID, Name, Arguments string }
@@ -443,7 +469,9 @@ func (a *Agent) anthropicRequest(ctx context.Context, p config.Provider, mode st
 	if base == "" {
 		base = "https://api.anthropic.com/v1"
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/messages", bytes.NewReader(b))
+	watch, streamCtx := newIdleWatch(ctx)
+	defer watch.stop()
+	req, err := http.NewRequestWithContext(streamCtx, http.MethodPost, base+"/messages", bytes.NewReader(b))
 	if err != nil {
 		return nil, nil, 0, 0, 0, err
 	}
@@ -452,7 +480,7 @@ func (a *Agent) anthropicRequest(ctx context.Context, p config.Provider, mode st
 	req.Header.Set("anthropic-version", "2023-06-01")
 	resp, err := a.client().Do(req)
 	if err != nil {
-		return nil, nil, 0, 0, 0, classifyTransportError(ctx, err)
+		return nil, nil, 0, 0, 0, classifyStream(watch, ctx, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
@@ -461,9 +489,10 @@ func (a *Agent) anthropicRequest(ctx context.Context, p config.Provider, mode st
 	var blocks []map[string]any
 	var text strings.Builder
 	var current *map[string]any
-	responseChars := 0
+	responseChars, liveChars := 0, 0
 	inputTokens, outputTokens := 0, 0
-	scanner := bufio.NewScanner(resp.Body)
+	meter := a.newStreamMeter()
+	scanner := bufio.NewScanner(beatingReader{reader: resp.Body, watch: watch})
 	scanner.Buffer(make([]byte, 4096), 1024*1024)
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -478,8 +507,10 @@ func (a *Agent) anthropicRequest(ctx context.Context, p config.Provider, mode st
 			Delta        map[string]any `json:"delta"`
 			Message      struct {
 				Usage struct {
-					InputTokens  int `json:"input_tokens"`
-					OutputTokens int `json:"output_tokens"`
+					InputTokens              int `json:"input_tokens"`
+					OutputTokens             int `json:"output_tokens"`
+					CacheReadInputTokens     int `json:"cache_read_input_tokens"`
+					CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
 				} `json:"usage"`
 			} `json:"message"`
 			Usage struct {
@@ -495,7 +526,11 @@ func (a *Agent) anthropicRequest(ctx context.Context, p config.Provider, mode st
 		}
 		switch event.Type {
 		case "message_start":
-			inputTokens = event.Message.Usage.InputTokens
+			// With prompt caching, input_tokens counts only the uncached tail of
+			// the prompt; the bulk of the conversation sits in the cache fields.
+			// Summing all three is what the context window actually holds.
+			inputTokens = event.Message.Usage.InputTokens + event.Message.Usage.CacheReadInputTokens +
+				event.Message.Usage.CacheCreationInputTokens
 		case "message_delta":
 			if event.Usage.OutputTokens > 0 {
 				outputTokens = event.Usage.OutputTokens
@@ -511,21 +546,27 @@ func (a *Agent) anthropicRequest(ctx context.Context, p config.Provider, mode st
 			current = &blocks[len(blocks)-1]
 		case "content_block_delta":
 			if event.Delta["type"] == "thinking_delta" {
-				emit(Event{Kind: "reasoning", Text: fmt.Sprint(event.Delta["thinking"])})
+				part := fmt.Sprint(event.Delta["thinking"])
+				liveChars += len(part)
+				emit(Event{Kind: "reasoning", Text: part})
 			}
 			if event.Delta["type"] == "text_delta" {
 				part := fmt.Sprint(event.Delta["text"])
 				text.WriteString(part)
 				responseChars += len(part)
+				liveChars += len(part)
 				emit(Event{Kind: "text", Text: part})
 			}
 			if event.Delta["type"] == "input_json_delta" && current != nil {
-				(*current)["input_json"] = fmt.Sprint((*current)["input_json"]) + fmt.Sprint(event.Delta["partial_json"])
+				partial := fmt.Sprint(event.Delta["partial_json"])
+				(*current)["input_json"] = fmt.Sprint((*current)["input_json"]) + partial
+				liveChars += len(partial)
 			}
 		}
+		meter.update(liveChars, emit)
 	}
 	if err := scanner.Err(); err != nil {
-		return nil, nil, 0, 0, 0, err
+		return nil, nil, 0, 0, 0, classifyStream(watch, ctx, err)
 	}
 	// Drop unsigned thinking/redacted_thinking blocks: replaying them is a 400.
 	stored := make([]map[string]any, 0, len(blocks))
@@ -629,7 +670,20 @@ func (a *Agent) askUser(ctx context.Context, input map[string]any, emit func(Eve
 
 // compactHistory trims the oldest stored tool outputs once the raw history
 // grows past its budget so long sessions do not overflow provider context.
-func (a *Agent) compactHistory() { a.compactHistoryAt(240_000) }
+func (a *Agent) compactHistory() { a.compactHistoryAt(a.compactBudget()) }
+
+// compactBudget is how many bytes of stored history are allowed before the
+// oldest tool outputs are trimmed. It is capped to the configured context window
+// so a small model is not overrun — an oversized request fails, and the user
+// watches the app reconnect ten times over — while the default 200k window keeps
+// the shipped 240k-char ceiling.
+func (a *Agent) compactBudget() int {
+	const ceiling = 240_000
+	if room := a.contextWindow() * 3; room < ceiling {
+		return room
+	}
+	return ceiling
+}
 
 // CompactNow force-trims stored tool output regardless of the normal budget
 // (/compact) and returns a human-readable summary of what was freed.
@@ -643,6 +697,7 @@ func (a *Agent) CompactNow() string {
 	for _, msg := range a.history {
 		after += contentSize(msg["content"])
 	}
+	a.recount()
 	return fmt.Sprintf("history compacted: %d -> %d chars of context (%d freed)", before, after, before-after)
 }
 
@@ -720,30 +775,191 @@ func contentSize(v any) int {
 	return 0
 }
 
-// trackUsage meters context size and emits the billed delta for the latest
-// request. Authoritative provider totals win over character estimates.
-func (a *Agent) trackUsage(apiIn, apiOut, responseChars int, emit func(Event)) {
-	if apiIn+apiOut > 0 {
-		// The latest request's prompt+completion reflects current context size.
-		a.tokens = apiIn + apiOut
-	} else {
-		a.tokens += responseChars / 4
+// historyTokens estimates what the stored conversation costs the context
+// window: every message as it will actually be serialized — so tool call
+// arguments and Anthropic content blocks count, not just plain text — plus the
+// tool schemas that ride outside the history on every request. Provider counts
+// can raise this number but never replace it: a gateway that bills only the
+// uncached slice of the prompt (prompt caching) reports roughly a thousand
+// tokens for a session holding hundreds of thousands.
+func (a *Agent) historyTokens() int {
+	if len(a.history) == 0 {
+		return 0
 	}
-	window := a.Cfg.ContextWindow
-	if window <= 0 {
-		window = 200_000
+	n := 0
+	for _, m := range a.history {
+		n += estimateTokens(serialized(m))
 	}
-	cost := pricing.Cost(a.Cfg.CurrentModel, apiIn, apiOut)
-	emit(Event{Kind: "usage", Tokens: a.tokens, MaxTokens: window, InputTok: apiIn, OutputTok: apiOut, CostUSD: cost})
+	n += a.schemaTokens()
+	return n
 }
+
+// schemaTokens counts the context shipped alongside the history rather than
+// inside it: the tool definitions, and for the Anthropic wire format the system
+// prompt, which travels as its own field. For the prompt-based path the catalog
+// is already a history message, so it is not counted twice.
+func (a *Agent) schemaTokens() int {
+	p, ok := a.Cfg.Providers[a.Cfg.CurrentProvider]
+	if !ok || !p.UseNativeTools() {
+		return 0
+	}
+	if p.Type == "anthropic" {
+		return estimateTokens(serialized(a.anthropicTools())) + estimateTokens(SystemPrompt(a.mode, a.Root))
+	}
+	return estimateTokens(serialized(a.openAITools()))
+}
+
+// serialized renders a history entry the way the request body will, so the
+// estimate covers the JSON scaffolding as well as the text.
+func serialized(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Sprint(v)
+	}
+	return string(b)
+}
+
+// contextWindow is the context budget the meter is shown against.
+func (a *Agent) contextWindow() int {
+	if a.Cfg.ContextWindow > 0 {
+		return a.Cfg.ContextWindow
+	}
+	return 200_000
+}
+
+// trackUsage meters context size and emits the billed delta for the latest
+// request. The locally counted history is the floor and the provider's own
+// totals raise it, because neither number alone is reliable: gateways omit
+// prompt_tokens from the closing usage chunk or bill only the uncached part of
+// the prompt, and a bare overwrite then reads as the agent having forgotten
+// the session.
+func (a *Agent) trackUsage(apiIn, apiOut, responseChars int, emit func(Event)) {
+	size := a.historyTokens() + responseChars/4
+	if billed := apiIn + apiOut; billed > size {
+		size = billed
+	}
+	a.tokens = size
+	cost := pricing.Cost(a.Cfg.CurrentModel, apiIn, apiOut)
+	emit(Event{Kind: "usage", Tokens: a.tokens, MaxTokens: a.contextWindow(), InputTok: apiIn, OutputTok: apiOut, CostUSD: cost})
+}
+
+// streamMeter keeps the context number moving while a reply streams. Without
+// it the meter only changes when a request finishes, so a long thinking phase
+// looks frozen no matter how much the conversation has grown.
+type streamMeter struct {
+	agent   *Agent
+	history int
+	window  int
+	shown   int
+	last    time.Time
+}
+
+func (a *Agent) newStreamMeter() *streamMeter {
+	return &streamMeter{agent: a, history: a.historyTokens(), window: a.contextWindow(), shown: -1}
+}
+
+// update reports the context with the reply-so-far counted in, at most twice a
+// second and only when the number actually moved.
+func (s *streamMeter) update(responseChars int, emit func(Event)) {
+	tokens := s.history + responseChars/4
+	if s.agent.tokens > tokens {
+		tokens = s.agent.tokens
+	}
+	now := time.Now()
+	if tokens == s.shown || (!s.last.IsZero() && now.Sub(s.last) < 500*time.Millisecond) {
+		return
+	}
+	s.shown, s.last = tokens, now
+	emit(Event{Kind: "usage", Tokens: tokens, MaxTokens: s.window})
+}
+
+// streamIdleTimeout is how long a streamed reply may go without delivering any
+// bytes before Mihani drops that stream and lets the reconnect loop retry. It
+// is a gap between data, not a cap on the reply: a deadline on the whole
+// request cut healthy long thinking runs off mid-answer and the user saw an
+// unexplained "reconnecting" every few minutes. Overridable in tests.
+var streamIdleTimeout = 90 * time.Second
+
+// firstByteTimeout bounds only the wait for the provider to answer the
+// request line, before any streaming has started.
+const firstByteTimeout = 2 * time.Minute
+
+// streamingClient is the shared client for provider calls. It deliberately has
+// no overall Timeout — the request context still cancels instantly on user
+// interrupt, and the idle watchdog below handles a stream that hangs.
+var streamingClient = func() *http.Client {
+	transport, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		return &http.Client{}
+	}
+	clone := transport.Clone()
+	clone.ResponseHeaderTimeout = firstByteTimeout
+	return &http.Client{Transport: clone}
+}()
 
 func (a *Agent) client() *http.Client {
 	if a.Client != nil {
 		return a.Client
 	}
-	// Timeout so a hung upstream can never leave the UI "thinking" forever;
-	// the request context still cancels immediately on user interrupt.
-	return &http.Client{Timeout: 3 * time.Minute}
+	return streamingClient
+}
+
+// idleWatch cancels a request whose stream has gone quiet for too long.
+type idleWatch struct {
+	cancel  context.CancelFunc
+	timer   *time.Timer
+	stalled atomic.Bool
+}
+
+func newIdleWatch(ctx context.Context) (*idleWatch, context.Context) {
+	streamCtx, cancel := context.WithCancel(ctx)
+	w := &idleWatch{cancel: cancel}
+	w.timer = time.AfterFunc(streamIdleTimeout, func() {
+		w.stalled.Store(true)
+		cancel()
+	})
+	return w, streamCtx
+}
+
+// beat restarts the idle clock, so only a real gap in the stream fires it.
+func (w *idleWatch) beat() { w.timer.Reset(streamIdleTimeout) }
+
+// stop disarms the watchdog once the stream has been consumed.
+func (w *idleWatch) stop() {
+	w.timer.Stop()
+	w.cancel()
+}
+
+// beatingReader restarts the watchdog around every read off the response body.
+type beatingReader struct {
+	reader io.Reader
+	watch  *idleWatch
+}
+
+func (b beatingReader) Read(p []byte) (int, error) {
+	b.watch.beat()
+	n, err := b.reader.Read(p)
+	b.watch.beat()
+	return n, err
+}
+
+// classifyStream turns a failure of a request that was already streaming into a
+// provider-neutral error. A gap the watchdog cut is a timeout on the model's
+// side and stays retriable; anything else is judged off the parent context, so
+// a user interrupt is never mistaken for a stall.
+func classifyStream(watch *idleWatch, ctx context.Context, err error) error {
+	if watch.stalled.Load() {
+		return &providerTransportError{
+			kind: "timeout",
+			message: "The model went quiet mid-reply without sending anything, so Mihani dropped that stream. " +
+				"Reconnecting — a long thinking run or an overloaded model can stall the connection.",
+			// The cancelled read reports as context.Canceled, which Retriable
+			// reserves for the user's own interrupt. Carrying the raw error here
+			// would make a stalled model stream unretriable and a dead end.
+			cause: fmt.Errorf("no data received for %s", streamIdleTimeout),
+		}
+	}
+	return classifyTransportError(ctx, err)
 }
 
 func (a *Agent) ensureMCP(ctx context.Context, emit func(Event)) error {

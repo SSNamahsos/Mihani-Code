@@ -247,10 +247,15 @@ func stripTags(text string) string {
 // request → parse tool calls from text → execute locally → feed results back.
 func (a *Agent) sendPromptBased(ctx context.Context, p config.Provider, prompt, mode string, approve func(string, map[string]any) bool, emit func(Event)) error {
 	system := SystemPrompt(mode, a.Root) + "\n\n" + promptToolProtocol + "\n\nAvailable tools:\n" + a.toolCatalog()
-	a.history = append(a.history,
-		map[string]any{"role": "system", "content": system},
-		map[string]any{"role": "user", "content": prompt},
-	)
+	// One system entry, replaced in place like the native-tools path: appending
+	// a fresh copy per Send grew the context by a whole tool catalog on every
+	// retry of the same turn.
+	if len(a.history) == 0 || a.history[0]["role"] != "system" {
+		a.history = append([]map[string]any{{"role": "system", "content": system}}, a.history...)
+	} else {
+		a.history[0] = map[string]any{"role": "system", "content": system}
+	}
+	a.history = append(a.history, map[string]any{"role": "user", "content": prompt})
 	parseFailures := 0
 	for iteration := 1; iteration <= a.iterations(); iteration++ {
 		emit(Event{Kind: "activity", Text: "thinking", Iteration: iteration})
@@ -317,7 +322,6 @@ func (a *Agent) sendPromptBased(ctx context.Context, p config.Provider, prompt, 
 			fmt.Fprintf(&results, "<tool_result name=%q id=%q status=%q>\n%s\n</tool_result>\n",
 				call.Name, call.ID, status, clip(result, historyToolLimit))
 		}
-		a.tokens += estimateTokens(results.String())
 		a.history = append(a.history, map[string]any{"role": "user", "content": results.String()})
 	}
 	return fmt.Errorf("agent stopped after %d tool iterations", a.iterations())

@@ -495,6 +495,7 @@ func (m *Model) command(s string) tea.Cmd {
 
 	case "/compact":
 		m.appendBlock(&block{kind: blockInfo, content: m.agent.CompactNow()})
+		m.syncContext()
 
 	case "/todos":
 		if i := m.lastTodoIndex(); i >= 0 {

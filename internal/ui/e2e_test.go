@@ -439,9 +439,11 @@ func TestE2EFullTurnWithToolCall(t *testing.T) {
 	d.typeText("what does main.go start with")
 	d.send("\r")
 
-	// The turn must complete with the model's answer in the transcript.
+	// The turn must complete with the model's answer in the transcript, and the
+	// app must be back to idle: the answer streams in before the turn closes, so
+	// waiting on the text alone would read `busy` mid-reply.
 	d.waitForState("turn completed", func(r probeResult) bool {
-		return strings.Contains(r.blockText, "The file starts with package main.")
+		return !r.busy && strings.Contains(r.blockText, "The file starts with package main.")
 	})
 	if d.state().busy {
 		t.Fatal("app should be idle after the turn finished")
