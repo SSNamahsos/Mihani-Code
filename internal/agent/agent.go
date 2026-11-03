@@ -212,6 +212,14 @@ func (a *Agent) sendOpenAI(ctx context.Context, p config.Provider, prompt, mode 
 					emit(Event{Kind: "activity", Text: "continuing (previous reply hit the token limit)"})
 					continue
 				}
+				// If reasoning was emitted, the model gave its thoughts without a final answer or tool call yet.
+				// Nudge it to continue rather than dropping into a reconnect loop.
+				if responseChars > 0 && a.proseNudges < 3 {
+					a.proseNudges++
+					a.history = append(a.history, map[string]any{"role": "user", "content": "Your reasoning was received. Continue by executing the appropriate tool call or providing the final answer."})
+					emit(Event{Kind: "activity", Text: "continuing (reasoning received, requesting action)"})
+					continue
+				}
 				// A completed stream with no text and no tool calls means the
 				// upstream dropped the response; retry via the reconnect loop
 				// instead of showing a silent blank reply.
@@ -272,6 +280,7 @@ func (a *Agent) openAIRequest(ctx context.Context, p config.Provider, useTools b
 	if err != nil {
 		return nil, nil, 0, 0, 0, classifyStream(watch, ctx, err)
 	}
+	watch.beat()
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		return nil, nil, 0, 0, 0, providerError(resp, a.Cfg.CurrentModel)
@@ -288,7 +297,7 @@ func (a *Agent) openAIRequest(ctx context.Context, p config.Provider, useTools b
 	responseChars, argsChars := 0, 0
 	meter := a.newStreamMeter()
 	scanner := bufio.NewScanner(beatingReader{reader: resp.Body, watch: watch})
-	scanner.Buffer(make([]byte, 4096), 1024*1024)
+	scanner.Buffer(make([]byte, 4096), 16*1024*1024)
 	for scanner.Scan() {
 		line := scanner.Text()
 		if !strings.HasPrefix(line, "data: ") {
@@ -482,6 +491,7 @@ func (a *Agent) anthropicRequest(ctx context.Context, p config.Provider, mode st
 	if err != nil {
 		return nil, nil, 0, 0, 0, classifyStream(watch, ctx, err)
 	}
+	watch.beat()
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		return nil, nil, 0, 0, 0, providerError(resp, a.Cfg.CurrentModel)
@@ -493,7 +503,7 @@ func (a *Agent) anthropicRequest(ctx context.Context, p config.Provider, mode st
 	inputTokens, outputTokens := 0, 0
 	meter := a.newStreamMeter()
 	scanner := bufio.NewScanner(beatingReader{reader: resp.Body, watch: watch})
-	scanner.Buffer(make([]byte, 4096), 1024*1024)
+	scanner.Buffer(make([]byte, 4096), 16*1024*1024)
 	for scanner.Scan() {
 		line := scanner.Text()
 		if !strings.HasPrefix(line, "data: ") {
@@ -878,11 +888,11 @@ func (s *streamMeter) update(responseChars int, emit func(Event)) {
 // is a gap between data, not a cap on the reply: a deadline on the whole
 // request cut healthy long thinking runs off mid-answer and the user saw an
 // unexplained "reconnecting" every few minutes. Overridable in tests.
-var streamIdleTimeout = 90 * time.Second
+var streamIdleTimeout = 3 * time.Minute
 
 // firstByteTimeout bounds only the wait for the provider to answer the
 // request line, before any streaming has started.
-const firstByteTimeout = 2 * time.Minute
+const firstByteTimeout = 3 * time.Minute
 
 // streamingClient is the shared client for provider calls. It deliberately has
 // no overall Timeout — the request context still cancels instantly on user

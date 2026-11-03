@@ -2,6 +2,17 @@
 
 All notable changes to Mihani Code are documented here.
 
+## v1.0.4
+
+### Fixed
+- **Files outside the workspace are fully accessible.** The artificial boundary that blocked the AI from reading or writing outside the folder where Mihani was started is gone. The agent can now read, list, grep, search, edit, and write files anywhere on the user's computer using relative (`../`) or absolute paths. Prompts with `@file` mentions can reference outside files too. Snapshots and `/undo` safely back up and restore changes made across directories and drives.
+- **The AI no longer gets prematurely cut off and stuck in reconnect loops.**
+  - The stream watchdog now resets when response headers arrive, giving the model its full timeout to begin streaming rather than having the prompt processing time eat into the stream idle budget.
+  - Increased stream idle timeout to 3 minutes to accommodate deep reasoning pauses without false stalls.
+  - Increased stream scanner line buffer to 16MB so large file writes and extensive tool payloads never abort with buffer errors.
+  - Handled reasoning-only completions with an action nudge so thinking traces are not misclassified as empty responses.
+  - Fixed headless reconnect history trimming so retries preserve existing conversation context instead of resetting to zero.
+
 ## v1.0.3
 
 ### Fixed

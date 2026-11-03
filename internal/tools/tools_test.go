@@ -9,11 +9,85 @@ import (
 	"testing"
 )
 
-func TestRunnerRejectsPathsOutsideWorkspace(t *testing.T) {
+func TestRunnerAllowsPathsOutsideWorkspace(t *testing.T) {
 	root := t.TempDir()
-	got := (Runner{Root: root}).Run(context.Background(), "read_file", map[string]any{"path": filepath.Join(root, "..", "outside.txt")})
-	if len(got) < 6 || got[:6] != "ERROR:" {
-		t.Fatalf("expected path error, got %q", got)
+	otherDir := t.TempDir()
+
+	// 1. Read file outside workspace (both absolute and relative .. path)
+	outsideFile := filepath.Join(otherDir, "outside.txt")
+	if err := os.WriteFile(outsideFile, []byte("outside content\nsecond line"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	r := Runner{Root: root}
+	got := r.Run(context.Background(), "read_file", map[string]any{"path": outsideFile})
+	if !strings.Contains(got, "outside content") {
+		t.Fatalf("expected outside content via abs path, got %q", got)
+	}
+
+	// Relative path escaping root via ..
+	relPath, err := filepath.Rel(root, outsideFile)
+	if err == nil {
+		gotRel := r.Run(context.Background(), "read_file", map[string]any{"path": relPath})
+		if !strings.Contains(gotRel, "outside content") {
+			t.Fatalf("expected outside content via rel path, got %q", gotRel)
+		}
+	}
+
+	// 2. List directory outside workspace
+	listGot := r.Run(context.Background(), "list_dir", map[string]any{"path": otherDir})
+	if !strings.Contains(listGot, "outside.txt") {
+		t.Fatalf("expected outside.txt in list_dir, got %q", listGot)
+	}
+
+	// 3. Write and edit file outside workspace
+	newOutside := filepath.Join(otherDir, "sub", "new.txt")
+	writeGot := r.Run(context.Background(), "write_file", map[string]any{"path": newOutside, "content": "hello outside"})
+	if !strings.HasPrefix(writeGot, "OK:") {
+		t.Fatalf("expected OK writing outside, got %q", writeGot)
+	}
+	b, err := os.ReadFile(newOutside)
+	if err != nil || string(b) != "hello outside" {
+		t.Fatalf("unexpected content: %q, %v", b, err)
+	}
+
+	editGot := r.Run(context.Background(), "edit_file", map[string]any{"path": newOutside, "old_str": "hello outside", "new_str": "edited outside"})
+	if !strings.HasPrefix(editGot, "OK:") {
+		t.Fatalf("expected OK editing outside, got %q", editGot)
+	}
+
+	// 4. Test Undo for external file
+	undoMsg, err := Undo(root)
+	if err != nil || !strings.Contains(undoMsg, "restored") {
+		t.Fatalf("undo failed: %s, %v", undoMsg, err)
+	}
+	bAfterUndo, err := os.ReadFile(newOutside)
+	if err != nil || string(bAfterUndo) != "hello outside" {
+		t.Fatalf("expected undone content, got %q, %v", bAfterUndo, err)
+	}
+
+	// 5. Search, grep and glob outside workspace
+	searchGot := r.Run(context.Background(), "search_files", map[string]any{"path": otherDir, "pattern": "outside content"})
+	if !strings.Contains(searchGot, "outside.txt") {
+		t.Fatalf("search_files missed outside file: %q", searchGot)
+	}
+
+	grepGot := r.Run(context.Background(), "grep", map[string]any{"path": otherDir, "pattern": "outside content"})
+	if !strings.Contains(grepGot, "outside.txt") {
+		t.Fatalf("grep missed outside file: %q", grepGot)
+	}
+
+	globGot := r.Run(context.Background(), "glob", map[string]any{"path": otherDir, "pattern": "*.txt"})
+	if !strings.Contains(globGot, "outside.txt") {
+		t.Fatalf("glob missed outside file: %q", globGot)
+	}
+
+	// 6. Delete file outside workspace
+	delGot := r.Run(context.Background(), "delete_file", map[string]any{"path": newOutside})
+	if !strings.HasPrefix(delGot, "OK:") {
+		t.Fatalf("delete_file failed on outside file: %q", delGot)
+	}
+	if _, err := os.Stat(newOutside); !os.IsNotExist(err) {
+		t.Fatal("file should be deleted")
 	}
 }
 

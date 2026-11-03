@@ -98,21 +98,21 @@ func Normalize(name string) string {
 }
 
 var Registry = []Tool{
-	{Name: ToolReadFile, Description: "Read a text file one page at a time. Pass offset (1-based start line) and limit (max lines, default 400) to read any range; every result reports the file's total line count so you can read the whole file by paging (e.g. offset 1..”N/2“ repeatedly), and a half by starting at total/2. Read large files as several windows instead of relying on a single read.", Schema: objectSchema(map[string]any{
-		"path":   stringProperty("Path to the file"),
+	{Name: ToolReadFile, Description: "Read a text file one page at a time. Paths can be relative to the workspace or absolute paths anywhere on the system. Pass offset (1-based start line) and limit (max lines, default 400) to read any range; every result reports the file's total line count so you can read the whole file by paging (e.g. offset 1..”N/2“ repeatedly), and a half by starting at total/2. Read large files as several windows instead of relying on a single read.", Schema: objectSchema(map[string]any{
+		"path":   stringProperty("Path to the file (relative to workspace or absolute)"),
 		"offset": map[string]any{"type": "integer", "description": "1-based line number to start reading from (optional)"},
 		"limit":  map[string]any{"type": "integer", "description": "Maximum number of lines to read (optional, default 400)"},
 	}, "path")},
-	{Name: ToolListDir, Description: "List files in a directory", Schema: objectSchema(map[string]any{"path": stringProperty("Directory path")}, "")},
-	{Name: ToolSearchFiles, Description: "Search text in project files", Schema: objectSchema(map[string]any{"pattern": stringProperty("Text to search"), "path": stringProperty("Directory path")}, "pattern")},
-	{Name: ToolGrep, Description: "Search project files with a regular expression and get the actual matches back as path:line: text — the fast way to find where something lives before reading the file. Skips vendored/build directories and binary files.", Schema: objectSchema(map[string]any{
+	{Name: ToolListDir, Description: "List files in a directory (relative to workspace or absolute)", Schema: objectSchema(map[string]any{"path": stringProperty("Directory path (optional, default workspace root)")}, "")},
+	{Name: ToolSearchFiles, Description: "Search text in project files or any directory", Schema: objectSchema(map[string]any{"pattern": stringProperty("Text to search"), "path": stringProperty("Directory path (optional, default workspace root)")}, "pattern")},
+	{Name: ToolGrep, Description: "Search files with a regular expression and get the actual matches back as path:line: text — the fast way to find where something lives before reading the file. Skips vendored/build directories and binary files.", Schema: objectSchema(map[string]any{
 		"pattern":     stringProperty("Regular expression (Go syntax), e.g. func \\w+\\("),
 		"path":        stringProperty("Directory or file to search in (optional, default workspace root)"),
 		"ignore_case": map[string]any{"type": "boolean", "description": "Case-insensitive match (optional, default false)"},
 	}, "pattern")},
-	{Name: ToolWriteFile, Description: "Create or overwrite a file", Dangerous: true, Schema: objectSchema(map[string]any{"path": stringProperty("Path to the file"), "content": stringProperty("Complete file content")}, "path", "content")},
-	{Name: ToolEditFile, Description: "Replace one exact block in a file", Dangerous: true, Schema: objectSchema(map[string]any{"path": stringProperty("Path to the file"), "old_str": stringProperty("Unique text to replace"), "new_str": stringProperty("Replacement text")}, "path", "old_str", "new_str")},
-	{Name: ToolDeleteFile, Description: "Delete a file, or an entire directory including everything inside it (recursive). Always prefer this over bash rm/del/rmdir for deletions. Requires user approval.", Dangerous: true, Schema: objectSchema(map[string]any{"path": stringProperty("Path of the file or directory to delete")}, "path")},
+	{Name: ToolWriteFile, Description: "Create or overwrite a file (relative to workspace or absolute path)", Dangerous: true, Schema: objectSchema(map[string]any{"path": stringProperty("Path to the file (relative to workspace or absolute)"), "content": stringProperty("Complete file content")}, "path", "content")},
+	{Name: ToolEditFile, Description: "Replace one exact block in a file", Dangerous: true, Schema: objectSchema(map[string]any{"path": stringProperty("Path to the file (relative to workspace or absolute)"), "old_str": stringProperty("Unique text to replace"), "new_str": stringProperty("Replacement text")}, "path", "old_str", "new_str")},
+	{Name: ToolDeleteFile, Description: "Delete a file, or an entire directory including everything inside it (recursive). Always prefer this over bash rm/del/rmdir for deletions. Requires user approval.", Dangerous: true, Schema: objectSchema(map[string]any{"path": stringProperty("Path of the file or directory to delete (relative to workspace or absolute)")}, "path")},
 	{Name: ToolAskUser, Description: "Ask the user a question mid-task and wait for their answer. The question is shown in the terminal as a menu: pick one of your options or type a custom answer. Use it whenever you genuinely need a user decision — ambiguous requirements, preferences, or a choice between approaches. You may ask several questions in a row; each answer is returned to you.", Schema: objectSchema(map[string]any{
 		"question": stringProperty("The question to ask the user"),
 		"options":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Short answer choices to show as menu items (0-6). Omit for a free-text question."},
@@ -125,9 +125,9 @@ var Registry = []Tool{
 	}, "todos")},
 	{Name: ToolBash, Description: "Run a shell command in the workspace. On Windows the command executes with cmd.exe (batch syntax: &&, for %var in (...) do, dir); on Unix it runs in sh/bash. Commands time out after 60 seconds by default; pass timeout (seconds, max 300) for long work such as builds. If the command is still running at the limit, the whole process tree is killed and the result reports why it stopped plus the output captured so far. Use that report to see what a game, server, or other non-exiting script did.", Dangerous: true, Schema: objectSchema(map[string]any{"command": stringProperty("Command to execute"), "timeout": map[string]any{"type": "integer", "description": "Timeout in seconds (optional, default 60, max 300)"}}, "command")},
 	{Name: ToolWebSearch, Description: "Search the web and get top results (title, url, snippet). Use it to find sources, article pages, image URLs, or current information, then open a specific result with Mihani_Web_Fetch.", Schema: objectSchema(map[string]any{"query": stringProperty("Search query")}, "query")},
-	{Name: ToolWebFetch, Description: "Fetch a URL and return its content as text (HTML is stripped to readable text, capped at 40KB). Pass save_to (a workspace-relative path) to download the raw bytes to a file instead — use that for images, e.g. save_to \"img/coffee.jpg\" from a direct image URL.", Schema: objectSchema(map[string]any{"url": stringProperty("URL to fetch (http/https)"), "save_to": map[string]any{"type": "string", "description": "Optional workspace-relative path to save the raw response to (e.g. an image)"}}, "url")},
-	{Name: ToolGlob, Description: "Find files by glob pattern relative to the workspace, e.g. \"**/*.go\", \"src/**/*.ts\", \"*.png\". Returns matching relative paths (directories listed too, suffixed /).", Schema: objectSchema(map[string]any{"pattern": stringProperty("Glob pattern, e.g. **/*.go"), "path": stringProperty("Subdirectory to search in (optional, default workspace root)")}, "pattern")},
-	{Name: ToolImageReader, Description: "Inspect an image file without opening it in a viewer: returns the format (png/jpeg/gif), pixel dimensions, and byte size. Use it to check screenshots and image assets before referencing or resizing them.", Schema: objectSchema(map[string]any{"path": stringProperty("Path to the image file")}, "path")},
+	{Name: ToolWebFetch, Description: "Fetch a URL and return its content as text (HTML is stripped to readable text, capped at 40KB). Pass save_to (relative to workspace or absolute path) to download the raw bytes to a file instead — use that for images, e.g. save_to \"img/coffee.jpg\" from a direct image URL.", Schema: objectSchema(map[string]any{"url": stringProperty("URL to fetch (http/https)"), "save_to": map[string]any{"type": "string", "description": "Optional path to save the raw response to (relative to workspace or absolute)"}}, "url")},
+	{Name: ToolGlob, Description: "Find files by glob pattern, e.g. \"**/*.go\", \"src/**/*.ts\", \"*.png\". Returns matching relative paths (directories listed too, suffixed /).", Schema: objectSchema(map[string]any{"pattern": stringProperty("Glob pattern, e.g. **/*.go"), "path": stringProperty("Directory to search in (optional, default workspace root)")}, "pattern")},
+	{Name: ToolImageReader, Description: "Inspect an image file without opening it in a viewer: returns the format (png/jpeg/gif), pixel dimensions, and byte size. Use it to check screenshots and image assets before referencing or resizing them.", Schema: objectSchema(map[string]any{"path": stringProperty("Path to the image file (relative to workspace or absolute)")}, "path")},
 }
 
 func stringProperty(description string) map[string]any {
@@ -156,19 +156,14 @@ type Runner struct {
 }
 
 func (r Runner) path(name string) (string, error) {
-	p := name
+	p := strings.TrimSpace(name)
+	if p == "" || p == "<nil>" {
+		return "", fmt.Errorf("missing path")
+	}
 	if !filepath.IsAbs(p) {
 		p = filepath.Join(r.Root, p)
 	}
-	a, e := filepath.Abs(p)
-	if e != nil {
-		return "", e
-	}
-	rel, e := filepath.Rel(r.Root, a)
-	if e != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("path is outside workspace: %s", name)
-	}
-	return a, nil
+	return filepath.Abs(p)
 }
 func (r Runner) Run(ctx context.Context, rawName string, in map[string]any) string {
 	name := Normalize(rawName)
@@ -265,7 +260,11 @@ func (r Runner) Run(ctx context.Context, rawName string, in map[string]any) stri
 			if er != nil || isBinary(b) || !strings.Contains(string(b), pat) {
 				return nil
 			}
-			out = append(out, strings.TrimPrefix(p, r.Root+string(filepath.Separator)))
+			display := p
+			if rel, err := filepath.Rel(r.Root, p); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				display = rel
+			}
+			out = append(out, display)
 			if len(out) >= 500 {
 				return filepath.SkipAll
 			}
@@ -316,6 +315,10 @@ func (r Runner) Run(ctx context.Context, rawName string, in map[string]any) stri
 		}
 		if p == r.Root {
 			return "ERROR: refusing to delete the workspace root"
+		}
+		vol := filepath.VolumeName(p)
+		if p == "/" || p == vol || p == filepath.Clean(vol+string(filepath.Separator)) {
+			return "ERROR: refusing to delete root directory"
 		}
 		if e = snapshot(r.Root, p); e != nil {
 			return "ERROR: snapshot failed: " + e.Error()
@@ -677,12 +680,13 @@ func runGlob(root string, in map[string]any) string {
 	if v := fmt.Sprint(in["path"]); v != "" && v != "<nil>" {
 		base = v
 	}
-	abs, err := filepath.Abs(filepath.Join(root, base))
+	p := base
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(root, p)
+	}
+	abs, err := filepath.Abs(p)
 	if err != nil {
 		return "ERROR: " + err.Error()
-	}
-	if rel, err := filepath.Rel(root, abs); err == nil && (rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))) {
-		return "ERROR: path is outside workspace"
 	}
 	var out []string
 	filepath.Walk(abs, func(p string, i os.FileInfo, werr error) error {
@@ -735,12 +739,13 @@ func runGrep(root string, in map[string]any) string {
 	if v := fmt.Sprint(in["path"]); v != "" && v != "<nil>" {
 		target = v
 	}
-	abs, err := filepath.Abs(filepath.Join(root, target))
+	p := target
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(root, p)
+	}
+	abs, err := filepath.Abs(p)
 	if err != nil {
 		return "ERROR: " + err.Error()
-	}
-	if rel, err := filepath.Rel(root, abs); err == nil && (rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))) {
-		return "ERROR: path is outside workspace"
 	}
 	const maxMatches = 200
 	var out []string
@@ -762,10 +767,13 @@ func runGrep(root string, in map[string]any) string {
 		if er != nil || isBinary(b) {
 			return nil
 		}
-		rel, _ := filepath.Rel(root, p)
+		display := p
+		if rel, err := filepath.Rel(root, p); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			display = rel
+		}
 		for n, line := range strings.Split(normalizeNewlines(string(b)), "\n") {
 			if re.MatchString(line) {
-				out = append(out, fmt.Sprintf("%s:%d: %s", rel, n+1, strings.TrimSpace(line)))
+				out = append(out, fmt.Sprintf("%s:%d: %s", display, n+1, strings.TrimSpace(line)))
 				found++
 				if found >= maxMatches {
 					return filepath.SkipAll
@@ -992,11 +1000,21 @@ func snapshotFile(root, path string) error {
 		return err
 	}
 	stamp := time.Now().UTC().Format("20060102-150405.000")
-	rel, err := filepath.Rel(root, path)
-	if err != nil {
-		return err
+	var dest string
+	rel, relErr := filepath.Rel(root, path)
+	if relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+		dest = filepath.Join(root, ".mihani", "snapshots", stamp, rel)
+	} else {
+		vol := filepath.VolumeName(path)
+		if vol != "" {
+			drive := strings.TrimSuffix(vol, ":")
+			rest := strings.TrimPrefix(path[len(vol):], string(filepath.Separator))
+			dest = filepath.Join(root, ".mihani", "snapshots", stamp, "_abs_drive", drive, rest)
+		} else {
+			rest := strings.TrimPrefix(filepath.ToSlash(path), "/")
+			dest = filepath.Join(root, ".mihani", "snapshots", stamp, "_abs_root", filepath.FromSlash(rest))
+		}
 	}
-	dest := filepath.Join(root, ".mihani", "snapshots", stamp, rel)
 	if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
 		return err
 	}
@@ -1026,15 +1044,32 @@ func Undo(root string) (string, error) {
 		return "no snapshots found", nil
 	}
 	var restored int
-	err = filepath.Walk(filepath.Join(base, latest.Name()), func(path string, info os.FileInfo, walkErr error) error {
+	latestDir := filepath.Join(base, latest.Name())
+	err = filepath.Walk(latestDir, func(path string, info os.FileInfo, walkErr error) error {
 		if walkErr != nil || info.IsDir() {
 			return walkErr
 		}
-		rel, relErr := filepath.Rel(filepath.Join(base, latest.Name()), path)
+		rel, relErr := filepath.Rel(latestDir, path)
 		if relErr != nil {
 			return relErr
 		}
-		dest := filepath.Join(root, rel)
+		var dest string
+		drivePrefix := "_abs_drive" + string(filepath.Separator)
+		rootPrefix := "_abs_root" + string(filepath.Separator)
+		if strings.HasPrefix(rel, drivePrefix) {
+			trimmed := strings.TrimPrefix(rel, drivePrefix)
+			parts := strings.SplitN(trimmed, string(filepath.Separator), 2)
+			if len(parts) == 2 {
+				dest = parts[0] + ":" + string(filepath.Separator) + parts[1]
+			} else {
+				dest = parts[0] + ":" + string(filepath.Separator)
+			}
+		} else if strings.HasPrefix(rel, rootPrefix) {
+			trimmed := strings.TrimPrefix(rel, rootPrefix)
+			dest = string(filepath.Separator) + filepath.FromSlash(trimmed)
+		} else {
+			dest = filepath.Join(root, rel)
+		}
 		data, readErr := os.ReadFile(path)
 		if readErr != nil {
 			return readErr
