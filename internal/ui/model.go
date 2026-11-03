@@ -1737,10 +1737,15 @@ func expandMentions(prompt, root string) string {
 	total := 0
 	return mentionRe.ReplaceAllStringFunc(prompt, func(match string) string {
 		path := strings.TrimPrefix(match, "@")
-		if total >= totalCap || filepath.IsAbs(path) || strings.Contains(path, "..") {
+		if total >= totalCap {
 			return match
 		}
-		full := filepath.Join(root, path)
+		var full string
+		if filepath.IsAbs(path) {
+			full = filepath.Clean(path)
+		} else {
+			full = filepath.Join(root, path)
+		}
 		info, err := os.Stat(full)
 		if err != nil || !info.Mode().IsRegular() || info.Size() > perFile {
 			return match
@@ -1889,6 +1894,8 @@ func (m *Model) runTurn(ctx context.Context, prompt, modeName string, approve fu
 			case <-ctx.Done():
 				return ctx.Err()
 			}
+			m.closeActiveAssistant()
+			m.closeActiveThinking()
 			// Drop the partial history the failed attempt left behind so the
 			// prompt is not sent twice.
 			a.TrimHistory(before)

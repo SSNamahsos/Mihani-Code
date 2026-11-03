@@ -48,6 +48,7 @@ func RunPrint(cfg config.Config, prompt string) error {
 	// (network drop, 5xx/429/408, empty dropped responses) are retried
 	// with growing backoff so headless runs don't die on one flaky stream.
 	var lastErr error
+	before := len(a.History())
 	for attempt := 1; attempt <= maxTurnAttempts; attempt++ {
 		if attempt > 1 {
 			delay := turnBackoffs[minInt(attempt-2, len(turnBackoffs)-1)]
@@ -57,7 +58,7 @@ func RunPrint(cfg config.Config, prompt string) error {
 			case <-ctx.Done():
 				return ctx.Err()
 			}
-			a.TrimHistory(0)
+			a.TrimHistory(before)
 		}
 		lastErr = a.Send(ctx, prompt, "build",
 			func(name string, _ map[string]any) bool {
