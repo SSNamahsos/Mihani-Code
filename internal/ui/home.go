@@ -91,7 +91,7 @@ func (m *Model) welcome() string {
 func (m *Model) homeCard() string {
 	const col = 48
 	newsHead := "New in 1.2"
-	newsBody := "Image prompts (@image, drag-drop, ctrl+v clipboard), cleaner welcome screen, live sidebar (ctrl+b), /diff viewer, and subagent research."
+	newsBody := "Image prompts (drag-drop, alt+v clipboard, @image), cleaner welcome screen, live sidebar (ctrl+b), /diff viewer, and subagent research."
 	if m.updateReady() {
 		newsHead = m.updateLatest.Tag + " is available"
 		newsBody = "Click Changelog to read what is new and install it."

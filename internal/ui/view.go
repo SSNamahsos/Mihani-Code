@@ -373,7 +373,7 @@ func (m *Model) statusRow() string {
 			return strings.Repeat(" ", maxInt(1, m.width-lipgloss.Width(rightID))) + rightID
 		}
 		left = lipgloss.NewStyle().Foreground(colFaint).
-			Render("ctrl+b sidebar · ctrl+v paste/img · @ files · esc stop")
+			Render("ctrl+b sidebar · alt+v paste img · @ files · esc stop")
 	}
 	window := m.cfg.ContextWindow
 	if window <= 0 {

@@ -22,6 +22,7 @@ import (
 	"github.com/SSNamahsos/Mihani-Code/internal/config"
 	"github.com/SSNamahsos/Mihani-Code/internal/gitx"
 	"github.com/SSNamahsos/Mihani-Code/internal/mihaniapi"
+	"github.com/SSNamahsos/Mihani-Code/internal/providers"
 	"github.com/SSNamahsos/Mihani-Code/internal/secrets"
 	"github.com/SSNamahsos/Mihani-Code/internal/session"
 	"github.com/SSNamahsos/Mihani-Code/internal/tools"
@@ -213,8 +214,9 @@ type Model struct {
 	diffVp   viewport.Model
 
 	// Pending image attachments queued for the next prompt.
-	pendingImages   []agent.ImageAttachment
-	pendingImageSeq int
+	pendingImages     []agent.ImageAttachment
+	pendingImageSeq   int
+	lastImageAbsorbAt time.Time
 
 	// Live fuzzy @file autocomplete picker state.
 	atFiles        []string
@@ -352,6 +354,15 @@ func New(cfg config.Config, version, resumeID, initialPrompt string) (Model, err
 	loginInput := newComposer()
 	loginInput.SetHeight(1)
 
+	// Clean any duplicated upstream/display model aliases cached in config.
+	if p, ok := cfg.Providers[config.BuiltinPrimary]; ok && len(p.Models) > 0 {
+		cleaned := providers.CleanModelList(p.BaseURL, p.Models)
+		if len(cleaned) != len(p.Models) {
+			p.Models = cleaned
+			cfg.Providers[config.BuiltinPrimary] = p
+			_ = cfg.Save()
+		}
+	}
 	m := Model{
 		cfg:             cfg,
 		root:            root,
@@ -933,6 +944,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	prevCmdH := m.paletteHeight()
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(msg)
+	if m.absorbComposerImagePath() {
+		return m, tick()
+	}
 	if m.atDismissed {
 		// Clear dismissal once the cursor leaves the dismissed @ token.
 		if _, start, ok := m.activeAtToken(); !ok || start != m.atDismissStart || m.input.row != m.atDismissRow {
@@ -990,6 +1004,13 @@ func (m *Model) handleKey(x tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 		}
 		m.burstRunes += len(x.Runes)
 		m.lastKeyAt = now
+	}
+
+	// Swallow a stray trailing space emitted right after drag-and-drop
+	// auto-absorbed a dropped image file path on Windows Terminal.
+	if x.Type == tea.KeySpace && m.input.Value() == "" &&
+		!m.lastImageAbsorbAt.IsZero() && time.Since(m.lastImageAbsorbAt) < 250*time.Millisecond {
+		return m, nil, true
 	}
 
 	switch {
@@ -1229,7 +1250,7 @@ func (m *Model) handleKey(x tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 		m.toggleExpandTools()
 		return m, tick(), true
 
-	case key == "ctrl+v", key == "alt+v":
+	case key == "ctrl+v", key == "alt+v", key == "alt+V":
 		m.handleSmartPaste(false)
 		return m, tick(), true
 

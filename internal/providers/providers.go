@@ -55,7 +55,43 @@ func DiscoverModels(client *http.Client, baseURL, apiKey string) ([]string, erro
 			models = append(models, model.ID)
 		}
 	}
-	return models, nil
+	return CleanModelList(baseURL, models), nil
+}
+
+// CleanModelList deduplicates model IDs while preserving order. For Mihani
+// endpoints that emit paired display names ("Mihani/<name>") alongside raw
+// upstream aliases, it keeps only the "Mihani/" display names so /models
+// never lists every model twice.
+func CleanModelList(baseURL string, models []string) []string {
+	if len(models) == 0 {
+		return models
+	}
+	seen := make(map[string]bool, len(models))
+	uniq := make([]string, 0, len(models))
+	hasMihaniPrefix := false
+	for _, id := range models {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		if strings.HasPrefix(id, "Mihani/") {
+			hasMihaniPrefix = true
+		}
+		uniq = append(uniq, id)
+	}
+	if hasMihaniPrefix && strings.Contains(strings.ToLower(baseURL), "mihani-circle.ir") {
+		filtered := make([]string, 0, len(uniq))
+		for _, id := range uniq {
+			if strings.HasPrefix(id, "Mihani/") {
+				filtered = append(filtered, id)
+			}
+		}
+		if len(filtered) > 0 {
+			return filtered
+		}
+	}
+	return uniq
 }
 
 func NormalizeProvider(name, baseURL, apiKey string, models []string) config.Provider {

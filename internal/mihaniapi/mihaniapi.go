@@ -602,9 +602,28 @@ func Models(ctx context.Context, apiBase, apiKey string) ([]string, error) {
 		return nil, fmt.Errorf("the Mihani API sent an unexpected model list")
 	}
 	out := make([]string, 0, len(payload.Data))
+	seen := make(map[string]bool, len(payload.Data))
+	hasMihaniPrefix := false
 	for _, m := range payload.Data {
-		if m.ID != "" {
-			out = append(out, m.ID)
+		id := strings.TrimSpace(m.ID)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		if strings.HasPrefix(id, "Mihani/") {
+			hasMihaniPrefix = true
+		}
+		out = append(out, id)
+	}
+	if hasMihaniPrefix && strings.Contains(strings.ToLower(apiBase), "mihani-circle.ir") {
+		filtered := make([]string, 0, len(out))
+		for _, id := range out {
+			if strings.HasPrefix(id, "Mihani/") {
+				filtered = append(filtered, id)
+			}
+		}
+		if len(filtered) > 0 {
+			return filtered, nil
 		}
 	}
 	return out, nil

@@ -138,3 +138,41 @@ func TestImageAttachmentPasteDragDropAndMentions(t *testing.T) {
 		t.Fatalf("rendered user block missing text or attachment badge:\n%s", rendered)
 	}
 }
+
+func TestWindowsTerminalRawKeyRuneDragDropAutoAbsorbs(t *testing.T) {
+	root := t.TempDir()
+	imgPath := filepath.Join(root, "mascot_2K.jpg")
+	if err := os.WriteFile(imgPath, testPNGBytes, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	m := newTestModel(110, 34)
+	m.root = root
+
+	// Simulate Windows Terminal drag-and-drop delivering each rune individually (Paste=false).
+	for _, r := range imgPath {
+		_, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	// Trailing space immediately after drop should be swallowed cleanly.
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeySpace})
+
+	if len(m.pendingImages) != 1 || m.pendingImages[0].Name != "mascot_2K.jpg" {
+		t.Fatalf("raw keystroke drag-drop did not attach image: %+v (composer=%q)", m.pendingImages, m.input.Value())
+	}
+	if m.input.Value() != "" {
+		t.Fatalf("composer should be clean after drag-drop absorption, got %q", m.input.Value())
+	}
+
+	// Drag-and-drop appended after existing prompt text preserves the text.
+	m.pendingImages = nil
+	m.input.SetValue("fix colors in ")
+	for _, r := range imgPath {
+		_, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	if len(m.pendingImages) != 1 {
+		t.Fatalf("trailing drag-drop did not attach image: %+v (composer=%q)", m.pendingImages, m.input.Value())
+	}
+	if got := m.input.Value(); got != "fix colors in " {
+		t.Fatalf("prompt prefix damaged after drag-drop: %q", got)
+	}
+}

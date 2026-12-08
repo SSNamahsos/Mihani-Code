@@ -32,3 +32,20 @@ func TestNormalizeProviderAddsV1ForBareDomain(t *testing.T) {
 		t.Fatalf("bare domain must be normalized to the /v1 API path, got %s", p.BaseURL)
 	}
 }
+
+func TestCleanModelListDeduplicatesMihaniAliases(t *testing.T) {
+	raw := []string{
+		"Mihani/grok 4.7", "grok-4.7-free",
+		"Mihani/hy4", "hy4",
+		"Mihani/hy4",
+	}
+	got := CleanModelList("https://iran.mihani-circle.ir/api/v1", raw)
+	if len(got) != 2 || got[0] != "Mihani/grok 4.7" || got[1] != "Mihani/hy4" {
+		t.Fatalf("CleanModelList(mihani) = %v, want [Mihani/grok 4.7 Mihani/hy4]", got)
+	}
+	// Non-Mihani endpoints keep all distinct model names untouched.
+	other := CleanModelList("https://api.openai.com/v1", []string{"gpt-4o", "gpt-4o", "o3-mini"})
+	if len(other) != 2 || other[0] != "gpt-4o" || other[1] != "o3-mini" {
+		t.Fatalf("CleanModelList(openai) = %v", other)
+	}
+}

@@ -563,7 +563,7 @@ func (m *Model) command(s string) tea.Cmd {
 		keys := "enter send · ctrl+j newline · tab cycle modes · shift+tab Mihani Mode (no prompts) · esc (twice) stop request\n" +
 			"ctrl+b toggle sidebar · ctrl+o expand/collapse tool output · ctrl+n new session · ctrl+q quit\n" +
 			"ctrl+r cycle reasoning effort · ctrl+up/ctrl+down prompt history · @file / @image.png fuzzy picker\n" +
-			"ctrl+v paste text or clipboard image · drag-drop image path · /image <path|clear> manage images\n" +
+			"alt+v (or ctrl+v) paste clipboard image · drag-drop image file · /image <path|clear> manage images\n" +
 			"!command run a shell command · #note save project memory to .mihani.md · /diff inspect workspace diff\n" +
 			"pasting a multiline block keeps it in the composer as one message (enter sends it whole)\n" +
 			"↑↓/pgup/pgdn scroll · drag to select text, release copies it\n" +
