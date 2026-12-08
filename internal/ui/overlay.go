@@ -170,6 +170,99 @@ func (m *Model) openMessageMenu(blockIdx int) {
 	})
 }
 
+var (
+	contextWindowPresets = []struct {
+		tokens int
+		label  string
+		detail string
+	}{
+		{32_000, "32K", "32,000 tokens · compact / local models"},
+		{64_000, "64K", "64,000 tokens · lightweight models"},
+		{128_000, "128K", "128,000 tokens · standard models"},
+		{200_000, "200K", "200,000 tokens · default"},
+		{256_000, "256K", "256,000 tokens · extended context"},
+		{400_000, "400K", "400,000 tokens · large context"},
+		{500_000, "500K", "500,000 tokens · long-context models"},
+		{1_000_000, "1M", "1,000,000 tokens · 1M context window"},
+		{2_000_000, "2M", "2,000,000 tokens · 2M context window"},
+		{4_000_000, "4M", "4,000,000 tokens · 4M context window"},
+	}
+	maxOutputPresets = []struct {
+		tokens int
+		label  string
+		detail string
+	}{
+		{4_096, "4K", "4,096 max output tokens per reply"},
+		{8_192, "8K", "8,192 max output tokens per reply"},
+		{16_384, "16K", "16,384 max output tokens · default"},
+		{32_768, "32K", "32,768 max output tokens · long writes"},
+		{65_536, "64K", "65,536 max output tokens · very long writes"},
+		{128_000, "128K", "128,000 max output tokens"},
+	}
+	maxIterPresets = []struct {
+		count  int
+		label  string
+		detail string
+	}{
+		{20, "20", "20 tool loops per turn"},
+		{40, "40", "40 tool loops per turn · default"},
+		{60, "60", "60 tool loops per turn"},
+		{100, "100", "100 tool loops per turn · long jobs"},
+		{200, "200", "200 tool loops per turn · extended refactors"},
+	}
+)
+
+func (m *Model) openContextWindowMenu() {
+	cur := m.cfg.ContextWindow
+	if cur <= 0 {
+		cur = 200_000
+	}
+	items := make([]overlayItem, 0, len(contextWindowPresets))
+	sel := 0
+	for i, p := range contextWindowPresets {
+		mark := " "
+		if p.tokens == cur {
+			mark = "●"
+			sel = i
+		}
+		items = append(items, overlayItem{label: mark + " " + p.label, detail: p.detail})
+	}
+	m.openOverlay("Context window", items)
+	m.overlayIndex = sel
+}
+
+func (m *Model) openMaxOutputMenu() {
+	cur := m.cfg.MaxTokens
+	items := make([]overlayItem, 0, len(maxOutputPresets))
+	sel := 0
+	for i, p := range maxOutputPresets {
+		mark := " "
+		if p.tokens == cur {
+			mark = "●"
+			sel = i
+		}
+		items = append(items, overlayItem{label: mark + " " + p.label, detail: p.detail})
+	}
+	m.openOverlay("Max output tokens", items)
+	m.overlayIndex = sel
+}
+
+func (m *Model) openMaxIterMenu() {
+	cur := effectiveIterations(m.cfg)
+	items := make([]overlayItem, 0, len(maxIterPresets))
+	sel := 0
+	for i, p := range maxIterPresets {
+		mark := " "
+		if p.count == cur {
+			mark = "●"
+			sel = i
+		}
+		items = append(items, overlayItem{label: mark + " " + p.label, detail: p.detail})
+	}
+	m.openOverlay("Max iterations", items)
+	m.overlayIndex = sel
+}
+
 func (m *Model) updateOverlayKey(key tea.KeyMsg) tea.Cmd {
 	vis := m.visibleOverlayIndices()
 	switch key.String() {
@@ -177,6 +270,10 @@ func (m *Model) updateOverlayKey(key tea.KeyMsg) tea.Cmd {
 		if m.overlayQuery != "" {
 			m.overlayQuery = ""
 			m.refreshOverlayFilter()
+			return nil
+		}
+		if m.overlay == "Context window" || m.overlay == "Max output tokens" || m.overlay == "Max iterations" {
+			m.openOverlay("Settings", m.settingsItems())
 			return nil
 		}
 		m.closeOverlay()
@@ -335,9 +432,48 @@ func (m *Model) selectOverlayItem() {
 					m.refreshUsageCmd()
 				}
 				return
+			case label == "Max iterations":
+				m.openMaxIterMenu()
+				return
+			case label == "Context window":
+				m.openContextWindowMenu()
+				return
+			case label == "Max output tokens":
+				m.openMaxOutputMenu()
+				return
 			}
 		}
 		m.closeOverlay()
+
+	case m.overlay == "Context window":
+		if realIdx < len(contextWindowPresets) {
+			p := contextWindowPresets[realIdx]
+			m.cfg.ContextWindow = p.tokens
+			_ = m.cfg.Save()
+			m.syncAgentCfg()
+			m.notify("Context window: " + p.label + " tokens")
+		}
+		m.openOverlay("Settings", m.settingsItems())
+
+	case m.overlay == "Max output tokens":
+		if realIdx < len(maxOutputPresets) {
+			p := maxOutputPresets[realIdx]
+			m.cfg.MaxTokens = p.tokens
+			_ = m.cfg.Save()
+			m.syncAgentCfg()
+			m.notify("Max output tokens: " + p.label)
+		}
+		m.openOverlay("Settings", m.settingsItems())
+
+	case m.overlay == "Max iterations":
+		if realIdx < len(maxIterPresets) {
+			p := maxIterPresets[realIdx]
+			m.cfg.MaxIterations = p.count
+			_ = m.cfg.Save()
+			m.syncAgentCfg()
+			m.notify("Max iterations: " + p.label)
+		}
+		m.openOverlay("Settings", m.settingsItems())
 
 	default:
 		m.closeOverlay()
@@ -1026,9 +1162,9 @@ func (m *Model) settingsItems() []overlayItem {
 		{label: "Weekly usage", detail: usageLine},
 	}
 	items = append(items,
-		overlayItem{label: "Max iterations", detail: fmt.Sprintf("%d tool loops per turn", effectiveIterations(m.cfg))},
-		overlayItem{label: "Context window", detail: fmt.Sprintf("%d tokens", m.cfg.ContextWindow)},
-		overlayItem{label: "Max output tokens", detail: fmt.Sprint(m.cfg.MaxTokens)},
+		overlayItem{label: "Max iterations", detail: fmt.Sprintf("%d tool loops per turn  (enter to change)", effectiveIterations(m.cfg))},
+		overlayItem{label: "Context window", detail: fmt.Sprintf("%d tokens  (enter to change)", m.cfg.ContextWindow)},
+		overlayItem{label: "Max output tokens", detail: fmt.Sprintf("%d  (enter to change)", m.cfg.MaxTokens)},
 	)
 	return items
 }
