@@ -2,6 +2,44 @@
 
 All notable changes to Mihani Code are documented here.
 
+## v1.1.0
+
+### Added
+- **Sign in with your Mihani account.** `/login` authorizes this CLI with your account on [iran.mihani-circle.ir](https://iran.mihani-circle.ir/ai.html). The CLI creates an API key for you, stores it only on this machine, and signs you in. **Plus, Pro and Ultra** plans include API access; a free account is told exactly why it cannot use it and where to upgrade. `/logout` removes the stored key.
+- **Your real plan usage, live in the terminal.** The status bar shows the percentage of this week's quota you have used, coloured green → amber → red. It refreshes after every turn and on startup. `/usage` prints the full report: email, plan, tokens used against the limit, the refill time, and a bar. `/settings` shows the account and the weekly usage too.
+- **The Mihani API provider is the real site API.** Models come from `https://iran.mihani-circle.ir/api/v1` (51 models live when this shipped), and the provider's model list can be re-fetched with `/refresh`.
+- **Collapsible session sidebar (`ctrl+b` / `/sidebar`).** Automatically opens on wide terminals during active sessions to display model/mode info, context meter, modified files with `+added / -removed` line stats, live todos, git branch, and workspace skills/MCP/commands counts.
+- **Live fuzzy `@file` picker.** Typing `@` in the prompt opens a live fuzzy file selector above the composer (`↑`/`↓` to navigate, `tab`/`enter` to insert, `esc` to dismiss). Email addresses like `user@example.com` are ignored.
+- **Searchable overlays.** `/models`, `/resume`, and `/providers` now support instant type-to-filter search so finding a model or past conversation takes a few keystrokes.
+- **Scrollable `/diff` viewer and expandable tool cards (`ctrl+o` / `/expand`).** `/diff` opens a full-screen colorized unified diff viewer for workspace and session changes; `ctrl+o` toggles tool outputs between compact previews and expanded full diffs/logs.
+- **Atomic `Mihani_Multi_Edit` and indentation-tolerant edits.** Apply multiple ordered replacements to one file atomically in a single turn (validating every edit in memory before writing), with CRLF and whitespace-tolerant matching fallback in `Mihani_Edit_File`.
+- **Parallel read-only tool execution and `Mihani_Subagent`.** Consecutive read/search tool calls in a turn execute concurrently while preserving result order. For broad codebase exploration, the agent can launch `Mihani_Subagent` in an isolated read-only context without filling the main session window.
+- **Instant post-edit syntax diagnostics.** Writes and edits automatically run fast, read-only syntax checks for `.go`, `.json`, `.py`, and `.js`/`.mjs`/`.cjs` files and attach `[diagnostics]` when errors are detected.
+- **Smart `/compact` summarization.** `/compact` summarizes earlier turns into a structured handoff using the active model while keeping recent context intact (`/compact fast` runs local tool-output trimming immediately).
+- **Custom project slash commands.** Drop Markdown templates into `.mihani/commands/<name>.md` (or `.agents/commands/` / `~/.mihani/commands/`) with `$ARGUMENTS` and `$1..$9` placeholders to expose custom `/<name>` commands in the palette.
+- **Granular permission rules (`[p]`).** In the approval modal, press `p` to save a scoped allow rule (such as `Mihani_Bash:go test` or `Mihani_Edit_File`) in `config.json`. Chained shell commands (`;`, `&`, `|`) are never auto-allowed by prefix rules.
+- **Multi-step `/undo` with created-file tracking.** `/undo` now removes newly created files from their snapshot and steps cleanly backward through earlier snapshots on repeated calls.
+
+### Changed
+- **Redesigned home screen emblem.** Replaced the pixel-sphere mark with a cleaner geometric `M` terminal badge aligned with the app's warm dark palette, including an ASCII variant for Plain UI mode.
+- **Real unified diff engine.** File previews and `/diff` now compute line-level LCS unified diffs with `@@` hunk headers and context lines instead of flat line matching.
+- **Line-numbered file reads.** `Mihani_Read_File` prefixes every line with its 1-based line number (`   1| ...`) for more reliable navigation and edits.
+- **Mihani Cloud and Mihani Pro are gone**, together with their shared gateway and the local USD daily budget. A single **Mihani API** provider remains; you pay nothing to the app, your own plan covers usage. Old configs migrate automatically: the providers disappear, and any key you had is carried over to the new provider so you are not signed out by upgrading. Your own connected providers are untouched.
+- **`MIHANI_API_BASE`** overrides the API endpoint for staging or a self-hosted mirror. `MIHANI_GATEWAY` is no longer used.
+
+### Fixed
+- **CLI `-c` flag now restores the latest workspace session.** `mihani -c` properly loads the most recent saved conversation for the current directory.
+- **The agent stops dying after a tool call.** An interrupted or failed tool left a `tool_calls` message with no result behind, and every later request was rejected — the session looked permanently broken until you started a new one. The stored history is now healed before each request, so a dropped call can never poison the conversation.
+- **Bad tool arguments no longer end the turn.** A model that emitted malformed JSON (trailing commas, a cut-off object) used to fail the whole request and trigger ten reconnects. Repairable arguments are fixed, and unrepairable ones get one clear "resend this call" retry. A string cut off mid-value is never repaired, so a truncated file body can never be written.
+- **Streams that omit the space after `data:` are read.** Some gateways send `data:{...}`; every chunk used to be discarded, producing an empty reply after a long wait.
+- **Optional request fields fall back instead of failing.** A gateway that rejects `stream_options` or `reasoning_effort` now gets one retry without the field rather than ten failed reconnects.
+- **A background panic no longer closes the terminal.** Panics inside a tool, a provider call, a discovery request, a download or a usage refresh are caught and reported as an error in the transcript; the app keeps running. Panics are still logged to `mihani-panic.log`.
+- **No more crash when streaming after `/clear` or `/new`.** Those commands reset the transcript but left the live block cursors pointing at the removed blocks, so the next streamed token indexed a stale position. Every cursor now resets, and stale indexes are absorbed.
+- **No more data-race crashes.** The agent used to be handed the live config and read it from its own goroutine while the UI mutated it (Go aborts the process on concurrent map access). Each turn gets a private config snapshot, and UI changes never write into a running turn. Background commands no longer read Model state.
+- **Switching provider or model mid-turn is refused** with a short notice, instead of changing the credential under a request that is already streaming.
+- **A corrupt `config.json` no longer prevents the app from starting.** It falls back to defaults and preserves the damaged file as `config.json.broken`.
+- **"Agent stopped after 40 tool iterations" now says what to do**: raise `max_iterations`, or continue with a follow-up. It also no longer triggers reconnects.
+
 ## v1.0.4
 
 ### Fixed
