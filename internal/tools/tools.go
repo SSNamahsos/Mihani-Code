@@ -3,6 +3,7 @@ package tools
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"image"
 	_ "image/gif"
@@ -15,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -36,6 +38,7 @@ const (
 	ToolGrep        = "Mihani_Grep"
 	ToolWriteFile   = "Mihani_Write_File"
 	ToolEditFile    = "Mihani_Edit_File"
+	ToolMultiEdit   = "Mihani_Multi_Edit"
 	ToolDeleteFile  = "Mihani_Delete_File"
 	ToolAskUser     = "Mihani_Ask_User"
 	ToolTodoWrite   = "Mihani_Todo_Write"
@@ -44,6 +47,7 @@ const (
 	ToolWebFetch    = "Mihani_Web_Fetch"
 	ToolGlob        = "Mihani_Glob"
 	ToolImageReader = "Mihani_Image_Reader"
+	ToolSubagent    = "Mihani_Subagent"
 )
 
 // legacyNames maps pre-v0.3.0 tool names (and any case variant of the new
@@ -56,6 +60,7 @@ var legacyNames = map[string]string{
 	"grep":                ToolGrep,
 	"write_file":          ToolWriteFile,
 	"edit_file":           ToolEditFile,
+	"multi_edit":          ToolMultiEdit,
 	"delete_file":         ToolDeleteFile,
 	"ask_user":            ToolAskUser,
 	"todo_write":          ToolTodoWrite,
@@ -64,12 +69,15 @@ var legacyNames = map[string]string{
 	"web_fetch":           ToolWebFetch,
 	"glob":                ToolGlob,
 	"image_reader":        ToolImageReader,
+	"subagent":            ToolSubagent,
+	"task":                ToolSubagent,
 	"mihani_read_file":    ToolReadFile,
 	"mihani_list_dir":     ToolListDir,
 	"mihani_search_files": ToolSearchFiles,
 	"mihani_grep":         ToolGrep,
 	"mihani_write_file":   ToolWriteFile,
 	"mihani_edit_file":    ToolEditFile,
+	"mihani_multi_edit":   ToolMultiEdit,
 	"mihani_delete_file":  ToolDeleteFile,
 	"mihani_ask_user":     ToolAskUser,
 	"mihani_todo_write":   ToolTodoWrite,
@@ -78,6 +86,7 @@ var legacyNames = map[string]string{
 	"mihani_web_fetch":    ToolWebFetch,
 	"mihani_glob":         ToolGlob,
 	"mihani_image_reader": ToolImageReader,
+	"mihani_subagent":     ToolSubagent,
 }
 
 // LegacyNames exposes the pre-rename tool names so call-format detectors can
@@ -111,8 +120,27 @@ var Registry = []Tool{
 		"ignore_case": map[string]any{"type": "boolean", "description": "Case-insensitive match (optional, default false)"},
 	}, "pattern")},
 	{Name: ToolWriteFile, Description: "Create or overwrite a file (relative to workspace or absolute path)", Dangerous: true, Schema: objectSchema(map[string]any{"path": stringProperty("Path to the file (relative to workspace or absolute)"), "content": stringProperty("Complete file content")}, "path", "content")},
-	{Name: ToolEditFile, Description: "Replace one exact block in a file", Dangerous: true, Schema: objectSchema(map[string]any{"path": stringProperty("Path to the file (relative to workspace or absolute)"), "old_str": stringProperty("Unique text to replace"), "new_str": stringProperty("Replacement text")}, "path", "old_str", "new_str")},
+	{Name: ToolEditFile, Description: "Replace one exact block in a file (supports CRLF and indentation-tolerant matching)", Dangerous: true, Schema: objectSchema(map[string]any{"path": stringProperty("Path to the file (relative to workspace or absolute)"), "old_str": stringProperty("Unique text to replace"), "new_str": stringProperty("Replacement text")}, "path", "old_str", "new_str")},
+	{Name: ToolMultiEdit, Description: "Apply multiple ordered edits to a single file atomically in one call. All edits are validated in memory before writing; if any edit fails, the file is unchanged. Prefer this over repeated Mihani_Edit_File calls on the same file.", Dangerous: true, Schema: objectSchema(map[string]any{
+		"path": stringProperty("Path to the file (relative to workspace or absolute)"),
+		"edits": map[string]any{
+			"type":        "array",
+			"description": "Ordered list of {old_str, new_str} replacements to apply sequentially",
+			"items": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"old_str": stringProperty("Unique text to replace"),
+					"new_str": stringProperty("Replacement text"),
+				},
+				"required": []any{"old_str", "new_str"},
+			},
+		},
+	}, "path", "edits")},
 	{Name: ToolDeleteFile, Description: "Delete a file, or an entire directory including everything inside it (recursive). Always prefer this over bash rm/del/rmdir for deletions. Requires user approval.", Dangerous: true, Schema: objectSchema(map[string]any{"path": stringProperty("Path of the file or directory to delete (relative to workspace or absolute)")}, "path")},
+	{Name: ToolSubagent, Description: "Spawn a focused, read-only research subagent with its own fresh context window to investigate a subsystem, trace call chains, or answer a broad codebase question without filling your main context. Returns a concise findings summary.", Schema: objectSchema(map[string]any{
+		"prompt": stringProperty("Clear investigation task and what facts/paths/line numbers the subagent should return"),
+		"focus":  stringProperty("Optional directory or area to start inspecting (relative to workspace)"),
+	}, "prompt")},
 	{Name: ToolAskUser, Description: "Ask the user a question mid-task and wait for their answer. The question is shown in the terminal as a menu: pick one of your options or type a custom answer. Use it whenever you genuinely need a user decision — ambiguous requirements, preferences, or a choice between approaches. You may ask several questions in a row; each answer is returned to you.", Schema: objectSchema(map[string]any{
 		"question": stringProperty("The question to ask the user"),
 		"options":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Short answer choices to show as menu items (0-6). Omit for a free-text question."},
@@ -198,7 +226,17 @@ func (r Runner) Run(ctx context.Context, rawName string, in map[string]any) stri
 		if end > total {
 			end = total
 		}
-		page := strings.Join(lines[offset-1:end], "\n")
+		numWidth := len(fmt.Sprint(end))
+		if numWidth < 4 {
+			numWidth = 4
+		}
+		var pageBuf strings.Builder
+		for i := offset - 1; i < end; i++ {
+			if i > offset-1 {
+				pageBuf.WriteByte('\n')
+			}
+			fmt.Fprintf(&pageBuf, "%*d| %s", numWidth, i+1, lines[i])
+		}
 		footer := fmt.Sprintf("\n[lines %d-%d of %d]", offset, end, total)
 		if end < total {
 			footer += fmt.Sprintf(" — next page: {\"offset\": %d, \"limit\": %d}", end+1, limit)
@@ -206,7 +244,7 @@ func (r Runner) Run(ctx context.Context, rawName string, in map[string]any) stri
 		if offset == 1 && end < total {
 			footer += fmt.Sprintf(" (half point: offset %d)", total/2)
 		}
-		return page + footer
+		return pageBuf.String() + footer
 	case ToolListDir:
 		p := fmt.Sprint(in["path"])
 		if p == "<nil>" || p == "" {
@@ -288,7 +326,7 @@ func (r Runner) Run(ctx context.Context, rawName string, in map[string]any) stri
 		if e = os.WriteFile(p, []byte(fmt.Sprint(in["content"])), 0644); e != nil {
 			return "ERROR: " + e.Error()
 		}
-		return "OK: wrote " + p
+		return "OK: wrote " + p + formatDiagnostics(CheckDiagnostics(ctx, p))
 	case ToolEditFile:
 		p, e := r.path(fmt.Sprint(in["path"]))
 		if e != nil {
@@ -307,7 +345,36 @@ func (r Runner) Run(ctx context.Context, rawName string, in map[string]any) stri
 		if e = snapshot(r.Root, p); e != nil {
 			return "ERROR: snapshot failed: " + e.Error()
 		}
-		return writeEdit(p, updated, count)
+		res := writeEdit(p, updated, count)
+		if strings.HasPrefix(res, "OK:") {
+			res += formatDiagnostics(CheckDiagnostics(ctx, p))
+		}
+		return res
+	case ToolMultiEdit:
+		p, e := r.path(fmt.Sprint(in["path"]))
+		if e != nil {
+			return "ERROR: " + e.Error()
+		}
+		edits, err := parseEditList(in["edits"])
+		if err != nil {
+			return "ERROR: " + err.Error()
+		}
+		b, e := os.ReadFile(p)
+		if e != nil {
+			return "ERROR: " + e.Error()
+		}
+		updated, err := applyMultipleReplacements(string(b), edits)
+		if err != nil {
+			return "ERROR: " + err.Error()
+		}
+		if e = snapshot(r.Root, p); e != nil {
+			return "ERROR: snapshot failed: " + e.Error()
+		}
+		res := writeEdit(p, updated, len(edits))
+		if strings.HasPrefix(res, "OK:") {
+			res += formatDiagnostics(CheckDiagnostics(ctx, p))
+		}
+		return res
 	case ToolDeleteFile:
 		p, e := r.path(fmt.Sprint(in["path"]))
 		if e != nil {
@@ -370,35 +437,181 @@ func writeEdit(p, s string, replacements int) string {
 	if e := os.WriteFile(p, []byte(s), 0644); e != nil {
 		return "ERROR: " + e.Error()
 	}
-	return fmt.Sprintf("OK: edited %s (%d replacement)", p, replacements)
+	word := "replacement"
+	if replacements != 1 {
+		word = "replacements"
+	}
+	return fmt.Sprintf("OK: edited %s (%d %s)", p, replacements, word)
 }
 
-// applyReplacement replaces old with new exactly once. When a plain match
-// fails, it retries with normalized line endings so \n from the model can
-// still match \r\n files (common on Windows).
+type editSpec struct {
+	OldStr string
+	NewStr string
+}
+
+func parseEditList(v any) ([]editSpec, error) {
+	var items []map[string]any
+	switch raw := v.(type) {
+	case []map[string]any:
+		items = raw
+	case []any:
+		for _, item := range raw {
+			if mm, ok := item.(map[string]any); ok {
+				items = append(items, mm)
+			}
+		}
+	}
+	if len(items) == 0 {
+		return nil, fmt.Errorf("edits must be a non-empty array of {old_str, new_str}")
+	}
+	out := make([]editSpec, 0, len(items))
+	for i, item := range items {
+		oldRaw, hasOld := item["old_str"]
+		newRaw, hasNew := item["new_str"]
+		if !hasOld || !hasNew {
+			return nil, fmt.Errorf("edit #%d must include both old_str and new_str", i+1)
+		}
+		oldStr := fmt.Sprint(oldRaw)
+		if oldStr == "" {
+			return nil, fmt.Errorf("edit #%d has empty old_str", i+1)
+		}
+		out = append(out, editSpec{OldStr: oldStr, NewStr: fmt.Sprint(newRaw)})
+	}
+	return out, nil
+}
+
+func applyMultipleReplacements(content string, edits []editSpec) (string, error) {
+	cur := content
+	for i, ed := range edits {
+		next, _, err := applyReplacement(cur, ed.OldStr, ed.NewStr)
+		if err != nil {
+			return content, fmt.Errorf("edit #%d failed: %w", i+1, err)
+		}
+		cur = next
+	}
+	return cur, nil
+}
+
+// applyReplacement replaces old with new exactly once. It runs three
+// increasingly tolerant passes:
+//  1. Exact substring match.
+//  2. Newline-normalized match (\n vs \r\n), preserving the file's original
+//     line endings.
+//  3. Line-trimmed match (tolerating leading/trailing whitespace drift while
+//     still requiring an unambiguous single match).
 func applyReplacement(content, old, newv string) (string, int, error) {
-	if strings.Count(content, old) == 1 {
+	if old == "" {
+		return content, 0, fmt.Errorf("old_str must not be empty")
+	}
+	if n := strings.Count(content, old); n == 1 {
 		return strings.Replace(content, old, newv, 1), 1, nil
+	} else if n > 1 {
+		return content, 0, fmt.Errorf("old_str must match exactly once (found %d matches)", n)
 	}
-	if strings.Count(content, old) > 1 {
-		return content, 0, fmt.Errorf("old_str must match exactly once (found %d matches)", strings.Count(content, old))
-	}
-	if !strings.Contains(old, "\n") && !strings.Contains(content, "\r\n") {
-		return content, 0, fmt.Errorf("old_str not found in file")
-	}
+
+	hasCRLF := strings.Contains(content, "\r\n")
 	normContent := normalizeNewlines(content)
 	normOld := normalizeNewlines(old)
-	count := strings.Count(normContent, normOld)
-	if count != 1 {
-		return content, 0, fmt.Errorf("old_str must match exactly once (found %d matches after newline normalization)", count)
-	}
 	normNew := normalizeNewlines(newv)
-	updated := strings.Replace(normContent, normOld, normNew, 1)
-	// Restore the file's original line-ending style.
-	if strings.Contains(content, "\r\n") {
-		updated = strings.ReplaceAll(updated, "\n", "\r\n")
+
+	if n := strings.Count(normContent, normOld); n == 1 {
+		updated := strings.Replace(normContent, normOld, normNew, 1)
+		if hasCRLF {
+			updated = strings.ReplaceAll(updated, "\n", "\r\n")
+		}
+		return updated, 1, nil
+	} else if n > 1 {
+		return content, 0, fmt.Errorf("old_str must match exactly once (found %d matches after newline normalization)", n)
 	}
-	return updated, 1, nil
+
+	// Pass 3: whitespace-trimmed line-block match.
+	if updated, ok, count := applyTrimmedLineMatch(normContent, normOld, normNew); ok {
+		if hasCRLF {
+			updated = strings.ReplaceAll(updated, "\n", "\r\n")
+		}
+		return updated, 1, nil
+	} else if count > 1 {
+		return content, 0, fmt.Errorf("old_str must match exactly once (found %d matches after whitespace normalization)", count)
+	}
+
+	return content, 0, fmt.Errorf("old_str not found in file")
+}
+
+// applyTrimmedLineMatch locates a unique block of consecutive lines matching
+// oldLines after TrimSpace and replaces them while preserving the target block's
+// leading indentation delta when applicable.
+func applyTrimmedLineMatch(content, old, newv string) (string, bool, int) {
+	fileLines := strings.Split(content, "\n")
+	oldLines := strings.Split(old, "\n")
+	// Avoid matching degenerate empty-only blocks.
+	hasNonEmpty := false
+	for _, l := range oldLines {
+		if strings.TrimSpace(l) != "" {
+			hasNonEmpty = true
+			break
+		}
+	}
+	if !hasNonEmpty || len(oldLines) > len(fileLines) {
+		return content, false, 0
+	}
+
+	var matches []int
+	for i := 0; i <= len(fileLines)-len(oldLines); i++ {
+		matched := true
+		for j := 0; j < len(oldLines); j++ {
+			if strings.TrimSpace(fileLines[i+j]) != strings.TrimSpace(oldLines[j]) {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			matches = append(matches, i)
+		}
+	}
+	if len(matches) != 1 {
+		return content, false, len(matches)
+	}
+
+	start := matches[0]
+	// Compute indentation difference from the first non-empty line in the match.
+	oldIndent := ""
+	fileIndent := ""
+	for j := 0; j < len(oldLines); j++ {
+		if strings.TrimSpace(oldLines[j]) != "" {
+			oldIndent = leadingWhitespace(oldLines[j])
+			fileIndent = leadingWhitespace(fileLines[start+j])
+			break
+		}
+	}
+	newLines := strings.Split(newv, "\n")
+	adjusted := make([]string, len(newLines))
+	for j, line := range newLines {
+		if strings.TrimSpace(line) == "" {
+			adjusted[j] = line
+			continue
+		}
+		if oldIndent != fileIndent {
+			if strings.HasPrefix(line, oldIndent) {
+				adjusted[j] = fileIndent + strings.TrimPrefix(line, oldIndent)
+				continue
+			}
+		}
+		adjusted[j] = line
+	}
+
+	out := make([]string, 0, len(fileLines)-len(oldLines)+len(adjusted))
+	out = append(out, fileLines[:start]...)
+	out = append(out, adjusted...)
+	out = append(out, fileLines[start+len(oldLines):]...)
+	return strings.Join(out, "\n"), true, 1
+}
+
+func leadingWhitespace(s string) string {
+	i := 0
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+		i++
+	}
+	return s[:i]
 }
 
 func normalizeNewlines(s string) string { return strings.ReplaceAll(s, "\r\n", "\n") }
@@ -545,9 +758,80 @@ func min(a, b int) int {
 	return b
 }
 
+// FileChange summarizes a file mutation for sidebar stats and /diff tracking.
+type FileChange struct {
+	Path    string
+	Added   int
+	Removed int
+	Created bool
+	Deleted bool
+	Diff    string
+}
+
+// ComputeFileChange previews the before/after line counts and unified diff for
+// a mutating file tool call. Call this BEFORE executing the tool.
+func ComputeFileChange(rawName string, in map[string]any, root string) (FileChange, bool) {
+	name := Normalize(rawName)
+	if name != ToolWriteFile && name != ToolEditFile && name != ToolMultiEdit && name != ToolDeleteFile {
+		return FileChange{}, false
+	}
+	rawPath := strings.TrimSpace(fmt.Sprint(in["path"]))
+	if rawPath == "" || rawPath == "<nil>" {
+		return FileChange{}, false
+	}
+	path := rawPath
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(root, path)
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return FileChange{}, false
+	}
+	display := abs
+	if rel, err := filepath.Rel(root, abs); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		display = filepath.ToSlash(rel)
+	}
+	oldBytes, readErr := os.ReadFile(abs)
+	existed := readErr == nil
+	before := string(oldBytes)
+	after := before
+	switch name {
+	case ToolWriteFile:
+		after = fmt.Sprint(in["content"])
+	case ToolEditFile:
+		oldStr, newStr := fmt.Sprint(in["old_str"]), fmt.Sprint(in["new_str"])
+		if updated, count, err := applyReplacement(before, oldStr, newStr); err == nil && count == 1 {
+			after = updated
+		} else {
+			return FileChange{}, false
+		}
+	case ToolMultiEdit:
+		edits, err := parseEditList(in["edits"])
+		if err != nil {
+			return FileChange{}, false
+		}
+		updated, err := applyMultipleReplacements(before, edits)
+		if err != nil {
+			return FileChange{}, false
+		}
+		after = updated
+	case ToolDeleteFile:
+		after = ""
+	}
+	added, removed := DiffCounts(before, after)
+	return FileChange{
+		Path:    display,
+		Added:   added,
+		Removed: removed,
+		Created: !existed && name == ToolWriteFile,
+		Deleted: existed && name == ToolDeleteFile,
+		Diff:    UnifiedDiff(display, before, after, 3, 0),
+	}, true
+}
+
 func Preview(rawName string, in map[string]any, root string) string {
 	name := Normalize(rawName)
-	if name != ToolWriteFile && name != ToolEditFile && name != ToolDeleteFile {
+	if name != ToolWriteFile && name != ToolEditFile && name != ToolMultiEdit && name != ToolDeleteFile {
 		return ""
 	}
 	path := fmt.Sprint(in["path"])
@@ -565,6 +849,12 @@ func Preview(rawName string, in map[string]any, root string) string {
 		if updated, count, err := applyReplacement(before, oldStr, newStr); err == nil && count == 1 {
 			after = updated
 		}
+	case ToolMultiEdit:
+		if edits, err := parseEditList(in["edits"]); err == nil {
+			if updated, err := applyMultipleReplacements(before, edits); err == nil {
+				after = updated
+			}
+		}
 	case ToolDeleteFile:
 		after = ""
 	}
@@ -574,51 +864,9 @@ func Preview(rawName string, in map[string]any, root string) string {
 	return unifiedPreview(path, before, after)
 }
 
-// unifiedPreview renders a small colored unified-diff style summary of a change.
+// unifiedPreview renders a genuine unified diff with hunks and context lines.
 func unifiedPreview(path, before, after string) string {
-	beforeLines := strings.Split(strings.TrimRight(normalizeNewlines(before), "\n"), "\n")
-	afterLines := strings.Split(strings.TrimRight(normalizeNewlines(after), "\n"), "\n")
-	var removed, added []string
-	for _, line := range beforeLines {
-		if !containsLine(afterLines, line) {
-			removed = append(removed, line)
-		}
-	}
-	for _, line := range afterLines {
-		if !containsLine(beforeLines, line) {
-			added = append(added, line)
-		}
-	}
-	if len(removed) == 0 && len(added) == 0 {
-		return "no changes detected for " + path
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "--- %s\n+++ %s", path, path)
-	appendDiffLines(&b, "-", removed)
-	appendDiffLines(&b, "+", added)
-	return b.String()
-}
-
-func containsLine(lines []string, target string) bool {
-	for _, l := range lines {
-		if l == target {
-			return true
-		}
-	}
-	return false
-}
-
-func appendDiffLines(b *strings.Builder, sign string, lines []string) {
-	const maxLines = 40
-	shown := 0
-	for _, line := range lines {
-		if shown >= maxLines {
-			fmt.Fprintf(b, "\n%s … %d more changed line(s)", sign, len(lines)-shown)
-			break
-		}
-		fmt.Fprintf(b, "\n%s %s", sign, line)
-		shown++
-	}
+	return UnifiedDiff(path, before, after, 3, 60)
 }
 
 // runGlob lists files matching a glob pattern (with ** support) relative to
@@ -972,11 +1220,22 @@ var (
 	htmlUnescape = regexp.MustCompile(`&(amp|lt|gt|quot|#39|nbsp|mdash|ndash);`)
 )
 
+const createdManifestName = "_created.json"
+
+var snapshotSeq atomic.Uint64
+
+func nextSnapshotStamp() string {
+	seq := snapshotSeq.Add(1)
+	return fmt.Sprintf("%s-%04d", time.Now().UTC().Format("20060102-150405.000"), seq%10000)
+}
+
 func snapshot(root, path string) error {
+	stamp := nextSnapshotStamp()
 	info, err := os.Stat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil
+			// Track newly created files so /undo can cleanly remove them.
+			return recordCreatedFile(root, stamp, path)
 		}
 		return err
 	}
@@ -985,13 +1244,25 @@ func snapshot(root, path string) error {
 			if e != nil || i.IsDir() {
 				return e
 			}
-			return snapshotFile(root, p)
+			return snapshotFileAt(root, stamp, p)
 		})
 	}
-	return snapshotFile(root, path)
+	return snapshotFileAt(root, stamp, path)
 }
 
-func snapshotFile(root, path string) error {
+func recordCreatedFile(root, stamp, path string) error {
+	dir := filepath.Join(root, ".mihani", "snapshots", stamp)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	data, err := json.Marshal([]string{path})
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, createdManifestName), data, 0600)
+}
+
+func snapshotFileAt(root, stamp, path string) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -999,7 +1270,6 @@ func snapshotFile(root, path string) error {
 		}
 		return err
 	}
-	stamp := time.Now().UTC().Format("20060102-150405.000")
 	var dest string
 	rel, relErr := filepath.Rel(root, path)
 	if relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
@@ -1021,6 +1291,9 @@ func snapshotFile(root, path string) error {
 	return os.WriteFile(dest, data, 0600)
 }
 
+// Undo restores files from the latest snapshot, removes files that were newly
+// created in that snapshot, and pops the snapshot directory so repeated /undo
+// calls walk cleanly backward through edit history.
 func Undo(root string) (string, error) {
 	base := filepath.Join(root, ".mihani", "snapshots")
 	entries, err := os.ReadDir(base)
@@ -1043,8 +1316,18 @@ func Undo(root string) (string, error) {
 	if latest == nil {
 		return "no snapshots found", nil
 	}
-	var restored int
+	var restored, removed int
 	latestDir := filepath.Join(base, latest.Name())
+	if manifestBytes, readErr := os.ReadFile(filepath.Join(latestDir, createdManifestName)); readErr == nil {
+		var createdPaths []string
+		if json.Unmarshal(manifestBytes, &createdPaths) == nil {
+			for _, p := range createdPaths {
+				if err := os.Remove(p); err == nil {
+					removed++
+				}
+			}
+		}
+	}
 	err = filepath.Walk(latestDir, func(path string, info os.FileInfo, walkErr error) error {
 		if walkErr != nil || info.IsDir() {
 			return walkErr
@@ -1052,6 +1335,9 @@ func Undo(root string) (string, error) {
 		rel, relErr := filepath.Rel(latestDir, path)
 		if relErr != nil {
 			return relErr
+		}
+		if rel == createdManifestName {
+			return nil
 		}
 		var dest string
 		drivePrefix := "_abs_drive" + string(filepath.Separator)
@@ -1086,5 +1372,13 @@ func Undo(root string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("restored %d file(s) from %s", restored, latest.Name()), nil
+	_ = os.RemoveAll(latestDir)
+	switch {
+	case restored > 0 && removed > 0:
+		return fmt.Sprintf("restored %d file(s) and removed %d created file(s) from %s", restored, removed, latest.Name()), nil
+	case removed > 0:
+		return fmt.Sprintf("removed %d created file(s) from %s", removed, latest.Name()), nil
+	default:
+		return fmt.Sprintf("restored %d file(s) from %s", restored, latest.Name()), nil
+	}
 }
