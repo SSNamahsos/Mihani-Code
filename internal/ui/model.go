@@ -243,16 +243,19 @@ type Model struct {
 
 	// Mihani site sign-in (the built-in provider). The account + key live in
 	// cfg; these fields are the modal's transient state and the cached usage.
-	loginOpen   bool
-	loggingIn   bool
-	loginField  int
-	loginInput  *Composer
-	loginFields [2]string
-	loginError  string
-	planEmail   string
-	planName    string
-	quota       mihaniapi.Quota
-	quotaKnown  bool
+	loginOpen        bool
+	loggingIn        bool
+	loginMode        int // loginModeBrowser | loginModePassword
+	loginField       int
+	loginInput       *Composer
+	loginFields      [2]string
+	loginError       string
+	loginBrowserNote string
+	browserAuth      *mihaniapi.BrowserAuthServer
+	planEmail        string
+	planName         string
+	quota            mihaniapi.Quota
+	quotaKnown       bool
 
 	keyEditOpen   bool
 	keyEditTarget string
@@ -660,9 +663,13 @@ func Run(cfg config.Config, version, resumeID, initialPrompt string) error {
 }
 
 func (m *Model) Init() tea.Cmd {
-	// The update check and the weekly usage fetch are independent background
-	// requests; Batched so a slow GitHub never delays the quota meter.
-	return tea.Batch(m.checkUpdateCmd(), m.refreshUsageCmd())
+	// The update check, weekly usage fetch, and live account model refresh are
+	// independent background requests so startup stays instant.
+	cmds := []tea.Cmd{m.checkUpdateCmd(), m.refreshUsageCmd()}
+	if m.cfg.SignedIn() {
+		cmds = append(cmds, m.refreshProvidersCmd([]string{config.BuiltinPrimary}))
+	}
+	return tea.Batch(cmds...)
 }
 
 func tick() tea.Cmd {
@@ -784,7 +791,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.toast = ""
 			m.toastUntil = time.Time{}
 		}
-		if m.busy || m.pendingApproval != nil || m.toast != "" {
+		if m.busy || m.pendingApproval != nil || m.loginOpen || m.toast != "" {
 			m.spinner++
 			m.invalidateAnimated()
 			m.refreshView()
@@ -796,6 +803,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case loginDoneMsg:
 		return m, m.finishLogin(x)
+
+	case browserCallbackMsg:
+		return m, m.handleBrowserCallback(x)
 
 	case usageDoneMsg:
 		return m, m.finishUsage(x)

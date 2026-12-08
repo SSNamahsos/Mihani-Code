@@ -136,8 +136,11 @@ const BuiltinSecondary = "mihani-pro"
 // APIBaseURL is the Mihani API endpoint (OpenAI-compatible).
 const APIBaseURL = "https://iran.mihani-circle.ir/api/v1"
 
-// SiteBaseURL is the Mihani site that owns accounts, plans and usage.
+// SiteBaseURL is the Mihani Circle site that hosts API keys, credits, and /ai.html.
 const SiteBaseURL = "https://iran.mihani-circle.ir"
+
+// AISiteBaseURL is the Mihani AI web app where users sign in via browser.
+const AISiteBaseURL = "https://iran.ai.mihani-circle.ir"
 
 // legacyBuiltinIDs maps provider ids from earlier releases to their
 // replacement so old config files migrate cleanly. Keeping the exact old

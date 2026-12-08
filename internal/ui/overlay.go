@@ -558,8 +558,7 @@ func (m *Model) command(s string) tea.Cmd {
 		if !m.cfg.SignedIn() && m.cfg.CurrentProvider != config.BuiltinPrimary {
 			m.cfg.CurrentProvider = config.BuiltinPrimary
 		}
-		m.openLogin()
-		return m.refreshUsageCmd()
+		return tea.Batch(m.openLogin(), m.refreshUsageCmd())
 
 	case "/logout":
 		if m.busy {

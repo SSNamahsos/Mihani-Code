@@ -2,6 +2,12 @@
 
 All notable changes to Mihani Code are documented here.
 
+## v1.1.1
+
+### Fixed
+- **Browser-first `/login` on `https://iran.ai.mihani-circle.ir`.** `/login` now launches your browser on `https://iran.ai.mihani-circle.ir` with a local loopback callback (`127.0.0.1`) so Google sign-in and browser verification work natively. You can also paste an API key (`mc-...`) or browser session token directly into the modal, or press `e` for email/password fallback.
+- **Subscription plan, weekly usage, and account models now refresh reliably.** `mihaniapi.Me()` now parses `user.credits.monthly` embedded on `iran.ai.mihani-circle.ir/api/auth/me` alongside `/api/ai/credits`, `finishLogin` automatically refreshes both the weekly quota/plan meter and the live `/api/v1/models` list, and the status bar and home card display your active plan alongside weekly usage.
+
 ## v1.1.0
 
 ### Added

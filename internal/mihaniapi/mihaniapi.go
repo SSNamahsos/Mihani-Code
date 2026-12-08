@@ -58,10 +58,12 @@ func NewClient(baseURL string) *Client {
 
 // Account is the signed-in user as the site describes them.
 type Account struct {
-	Email   string `json:"email"`
-	Plan    string `json:"plan"`
-	ID      string `json:"id"`
-	Session string `json:"-"` // mc_session cookie captured after sign-in
+	Email    string `json:"email"`
+	Plan     string `json:"plan"`
+	ID       string `json:"id"`
+	Session  string `json:"-"` // mc_session cookie captured after sign-in
+	Quota    Quota  `json:"-"` // populated when /api/auth/me embeds credits.monthly
+	HasQuota bool   `json:"-"`
 }
 
 // APIKey is one key from /api/ai/keys.
@@ -261,13 +263,21 @@ func parseError(status int, data []byte) error {
 }
 
 // Me returns the signed-in account, or nil when the session is not valid.
+// It also captures credits.monthly when the site embeds usage in /api/auth/me
+// (as iran.ai.mihani-circle.ir does).
 func (c *Client) Me(ctx context.Context) (*Account, error) {
 	var payload struct {
 		User *struct {
-			Email string `json:"email"`
-			Plan  string `json:"plan"`
-			ID    any    `json:"id"`
+			Email   string `json:"email"`
+			Plan    string `json:"plan"`
+			ID      any    `json:"id"`
+			Credits *struct {
+				Monthly Quota `json:"monthly"`
+			} `json:"credits"`
 		} `json:"user"`
+		Credits *struct {
+			Monthly Quota `json:"monthly"`
+		} `json:"credits"`
 	}
 	if err := c.do(ctx, http.MethodGet, "/api/auth/me", nil, &payload); err != nil {
 		return nil, err
@@ -275,11 +285,19 @@ func (c *Client) Me(ctx context.Context) (*Account, error) {
 	if payload.User == nil || payload.User.Email == "" {
 		return nil, nil
 	}
-	return &Account{
+	acct := &Account{
 		Email: payload.User.Email,
 		Plan:  strings.ToLower(payload.User.Plan),
 		ID:    fmt.Sprint(payload.User.ID),
-	}, nil
+	}
+	if payload.User.Credits != nil && payload.User.Credits.Monthly.Limit > 0 {
+		acct.Quota = payload.User.Credits.Monthly
+		acct.HasQuota = true
+	} else if payload.Credits != nil && payload.Credits.Monthly.Limit > 0 {
+		acct.Quota = payload.Credits.Monthly
+		acct.HasQuota = true
+	}
+	return acct, nil
 }
 
 // SignIn logs in with email + password and returns the account. The session
@@ -399,13 +417,23 @@ func (c *Client) EnsureKey(ctx context.Context) (APIKey, error) {
 }
 
 // Credits returns the weekly usage bucket for the signed-in account.
+// It checks /api/ai/credits first and falls back to /api/auth/me (used by
+// iran.ai.mihani-circle.ir, where credits are embedded inside user.credits).
 func (c *Client) Credits(ctx context.Context) (Quota, error) {
 	var payload struct {
 		Credits struct {
 			Monthly Quota `json:"monthly"`
 		} `json:"credits"`
 	}
-	if err := c.do(ctx, http.MethodGet, "/api/ai/credits", nil, &payload); err != nil {
+	err := c.do(ctx, http.MethodGet, "/api/ai/credits", nil, &payload)
+	if err == nil && (payload.Credits.Monthly.Limit > 0 || payload.Credits.Monthly.Used > 0) {
+		return payload.Credits.Monthly, nil
+	}
+	// Fallback: iran.ai.mihani-circle.ir exposes user.credits.monthly on /api/auth/me.
+	if acct, meErr := c.Me(ctx); meErr == nil && acct != nil && acct.HasQuota {
+		return acct.Quota, nil
+	}
+	if err != nil {
 		return Quota{}, err
 	}
 	return payload.Credits.Monthly, nil
@@ -422,8 +450,8 @@ func (c *Client) Plans(ctx context.Context) ([]Plan, error) {
 	return payload.Plans, nil
 }
 
-// Status gathers the account and usage in one round trip pair. A missing
-// quota is not an error: some plans do not publish one.
+// Status gathers the account and usage. It checks the embedded credits in
+// /api/auth/me first, then /api/ai/credits if needed.
 func (c *Client) Status(ctx context.Context) (Status, error) {
 	account, err := c.Me(ctx)
 	if err != nil {
@@ -432,12 +460,74 @@ func (c *Client) Status(ctx context.Context) (Status, error) {
 	if account == nil {
 		return Status{}, &apiError{Status: 401, Code: "login_required", Message: "not signed in — run /login"}
 	}
-	st := Status{Account: *account}
-	if quota, qErr := c.Credits(ctx); qErr == nil {
-		st.Quota = quota
-		st.HasQuota = quota.Limit > 0
+	st := Status{Account: *account, Quota: account.Quota, HasQuota: account.HasQuota}
+	if !st.HasQuota {
+		if quota, qErr := c.Credits(ctx); qErr == nil {
+			st.Quota = quota
+			st.HasQuota = quota.Limit > 0
+		}
 	}
 	return st, nil
+}
+
+// StatusAcrossSites checks the AI web app (iran.ai.mihani-circle.ir) and the
+// main site (iran.mihani-circle.ir) with the same session cookie so account
+// plan and weekly usage are retrieved reliably regardless of which host serves
+// /api/auth/me vs /api/ai/credits.
+func StatusAcrossSites(ctx context.Context, primarySite, fallbackSite, session string) (Status, error) {
+	if strings.TrimSpace(session) == "" {
+		return Status{}, &apiError{Status: 401, Code: "login_required", Message: "not signed in — run /login"}
+	}
+	sites := []string{}
+	if s := strings.TrimRight(strings.TrimSpace(primarySite), "/"); s != "" {
+		sites = append(sites, s)
+	}
+	if s := strings.TrimRight(strings.TrimSpace(fallbackSite), "/"); s != "" && (len(sites) == 0 || sites[0] != s) {
+		sites = append(sites, s)
+	}
+	var (
+		best    Status
+		hasAcct bool
+		lastErr error
+	)
+	for _, base := range sites {
+		cl := NewClient(base)
+		cl.UseSession(session)
+		st, err := cl.Status(ctx)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if !hasAcct {
+			best = st
+			hasAcct = true
+		} else {
+			if best.Account.Email == "" {
+				best.Account.Email = st.Account.Email
+			}
+			if best.Account.Plan == "" {
+				best.Account.Plan = st.Account.Plan
+			}
+			if best.Account.ID == "" {
+				best.Account.ID = st.Account.ID
+			}
+			if !best.HasQuota && st.HasQuota {
+				best.Quota = st.Quota
+				best.HasQuota = true
+			}
+		}
+		if hasAcct && best.HasQuota {
+			break
+		}
+	}
+	if hasAcct {
+		best.Account.Session = session
+		return best, nil
+	}
+	if lastErr != nil {
+		return Status{}, lastErr
+	}
+	return Status{}, &apiError{Status: 401, Code: "login_required", Message: "not signed in — run /login"}
 }
 
 // Models lists model ids the API serves (public endpoint).
@@ -479,9 +569,11 @@ func Models(ctx context.Context, apiBase, apiKey string) ([]string, error) {
 	return out, nil
 }
 
-// LoginPage is the public sign-in page, for users who would rather authorize
-// in the browser and paste the key.
-const LoginPage = config.SiteBaseURL + "/ai.html"
+// LoginPage is the browser sign-in site (iran.ai.mihani-circle.ir).
+const LoginPage = config.AISiteBaseURL
+
+// KeysPage is the API keys & billing page on the main Mihani Circle site.
+const KeysPage = config.SiteBaseURL + "/ai.html"
 
 // deviceFingerprint returns a stable, non-identifying id for this machine, in
 // the same shape the site's browser script produces (32 lowercase hex chars).
