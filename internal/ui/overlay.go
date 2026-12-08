@@ -12,15 +12,16 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/SSNamahsos/Mihani-Code/internal/agent"
+	customcmds "github.com/SSNamahsos/Mihani-Code/internal/commands"
 	"github.com/SSNamahsos/Mihani-Code/internal/config"
 	"github.com/SSNamahsos/Mihani-Code/internal/gitx"
 	"github.com/SSNamahsos/Mihani-Code/internal/mcp"
+	"github.com/SSNamahsos/Mihani-Code/internal/mihaniapi"
 	"github.com/SSNamahsos/Mihani-Code/internal/rtl"
 	"github.com/SSNamahsos/Mihani-Code/internal/secrets"
 	"github.com/SSNamahsos/Mihani-Code/internal/session"
 	"github.com/SSNamahsos/Mihani-Code/internal/skills"
 	"github.com/SSNamahsos/Mihani-Code/internal/tools"
-	"github.com/SSNamahsos/Mihani-Code/internal/usage"
 )
 
 type overlayItem struct {
@@ -32,19 +33,66 @@ func (m *Model) openOverlay(title string, items []overlayItem) {
 	m.overlay = title
 	m.overlayItems = items
 	m.overlayIndex = 0
+	m.overlayQuery = ""
+	m.refreshOverlayFilter()
 }
 
 func (m *Model) closeOverlay() {
 	m.overlay = ""
 	m.overlayItems = nil
 	m.overlayIndex = 0
+	m.overlayQuery = ""
+	m.overlayFiltered = nil
 	m.resumeRecords = nil
 	m.msgMenuIndex = 0
 }
 
+func (m *Model) overlaySearchable() bool {
+	return strings.HasPrefix(m.overlay, "Models ·") ||
+		m.overlay == "Resume conversation" ||
+		m.overlay == "Providers"
+}
+
+func (m *Model) refreshOverlayFilter() {
+	m.overlayFiltered = m.overlayFiltered[:0]
+	q := strings.TrimSpace(m.overlayQuery)
+	for i, item := range m.overlayItems {
+		if q == "" {
+			m.overlayFiltered = append(m.overlayFiltered, i)
+			continue
+		}
+		haystack := item.label + " " + item.detail
+		if _, ok := fuzzyScore(q, haystack); ok {
+			m.overlayFiltered = append(m.overlayFiltered, i)
+		}
+	}
+	if m.overlayIndex >= len(m.overlayFiltered) {
+		m.overlayIndex = 0
+	}
+}
+
+func (m *Model) visibleOverlayIndices() []int {
+	if len(m.overlayFiltered) > 0 || strings.TrimSpace(m.overlayQuery) != "" {
+		return m.overlayFiltered
+	}
+	out := make([]int, len(m.overlayItems))
+	for i := range m.overlayItems {
+		out[i] = i
+	}
+	return out
+}
+
+func (m *Model) realOverlayIndex() (int, bool) {
+	vis := m.visibleOverlayIndices()
+	if m.overlayIndex < 0 || m.overlayIndex >= len(vis) {
+		return -1, false
+	}
+	return vis[m.overlayIndex], true
+}
+
 // overlayItemRows returns the visible item window (start offset) and the
 // screen rows the item list occupies, matching overlayView's layout:
-// border, pad, title, blank, items..., blank, hint, pad, border.
+// border, pad, title, [search], blank, items..., blank, hint, pad, border.
 func (m *Model) overlayGeometry() (boxTop, itemTop, itemRows int) {
 	lines := strings.Split(m.overlayView(), "\n")
 	top := -1
@@ -57,12 +105,21 @@ func (m *Model) overlayGeometry() (boxTop, itemTop, itemRows int) {
 	if top < 0 {
 		return -1, -1, 0
 	}
+	vis := m.visibleOverlayIndices()
 	const visible = 12
 	start := 0
-	if len(m.overlayItems) > visible {
-		start = maxInt(0, minInt(len(m.overlayItems)-visible, m.overlayIndex-visible/2))
+	if len(vis) > visible {
+		start = maxInt(0, minInt(len(vis)-visible, m.overlayIndex-visible/2))
 	}
-	return top, top + 4, len(m.overlayItems) - start
+	headerRows := 4
+	if m.overlaySearchable() {
+		headerRows = 5
+	}
+	rows := len(vis) - start
+	if rows > visible {
+		rows = visible
+	}
+	return top, top + headerRows, rows
 }
 
 // mouseOverlayClick maps a left press onto the open menu: an item row
@@ -86,13 +143,14 @@ func (m *Model) mouseOverlayClick(x tea.MouseMsg) {
 		return
 	}
 	if x.Y >= itemTop && x.Y < itemTop+itemRows {
+		vis := m.visibleOverlayIndices()
 		start := 0
 		const visible = 12
-		if len(m.overlayItems) > visible {
-			start = maxInt(0, minInt(len(m.overlayItems)-visible, m.overlayIndex-visible/2))
+		if len(vis) > visible {
+			start = maxInt(0, minInt(len(vis)-visible, m.overlayIndex-visible/2))
 		}
 		idx := start + (x.Y - itemTop)
-		if idx < len(m.overlayItems) {
+		if idx < len(vis) {
 			m.overlayIndex = idx
 			m.selectOverlayItem()
 			return
@@ -113,49 +171,89 @@ func (m *Model) openMessageMenu(blockIdx int) {
 }
 
 func (m *Model) updateOverlayKey(key tea.KeyMsg) tea.Cmd {
+	vis := m.visibleOverlayIndices()
 	switch key.String() {
-	case "esc", "ctrl+c":
-		m.closeOverlay()
-	case "up", "shift+tab", "k":
-		if len(m.overlayItems) > 0 {
-			m.overlayIndex = mod(m.overlayIndex-1, len(m.overlayItems))
+	case "esc":
+		if m.overlayQuery != "" {
+			m.overlayQuery = ""
+			m.refreshOverlayFilter()
+			return nil
 		}
-	case "down", "tab", "j":
-		if len(m.overlayItems) > 0 {
-			m.overlayIndex = mod(m.overlayIndex+1, len(m.overlayItems))
+		m.closeOverlay()
+	case "ctrl+c":
+		m.closeOverlay()
+	case "up", "shift+tab":
+		if len(vis) > 0 {
+			m.overlayIndex = mod(m.overlayIndex-1, len(vis))
+		}
+	case "down", "tab":
+		if len(vis) > 0 {
+			m.overlayIndex = mod(m.overlayIndex+1, len(vis))
 		}
 	case "enter":
 		m.selectOverlayItem()
+	case "backspace":
+		if m.overlaySearchable() && len(m.overlayQuery) > 0 {
+			r := []rune(m.overlayQuery)
+			m.overlayQuery = string(r[:len(r)-1])
+			m.refreshOverlayFilter()
+		}
+	default:
+		if m.overlaySearchable() {
+			if key.Type == tea.KeyRunes && len(key.Runes) > 0 {
+				m.overlayQuery += string(key.Runes)
+				m.refreshOverlayFilter()
+			} else if key.Type == tea.KeySpace {
+				m.overlayQuery += " "
+				m.refreshOverlayFilter()
+			}
+			return nil
+		}
+		switch key.String() {
+		case "k":
+			if len(vis) > 0 {
+				m.overlayIndex = mod(m.overlayIndex-1, len(vis))
+			}
+		case "j":
+			if len(vis) > 0 {
+				m.overlayIndex = mod(m.overlayIndex+1, len(vis))
+			}
+		}
 	}
 	return nil
 }
 
 // selectOverlayItem applies the action bound to the active overlay.
 func (m *Model) selectOverlayItem() {
+	realIdx, hasIdx := m.realOverlayIndex()
+	if !hasIdx {
+		m.closeOverlay()
+		return
+	}
 	switch {
 	case m.overlay == "Message":
-		m.applyMessageAction(m.msgMenuIndex, m.overlayIndex)
+		m.applyMessageAction(m.msgMenuIndex, realIdx)
 
 	case m.overlay == "Modes":
-		if m.overlayIndex < len(modes) {
-			m.modeIndex = m.overlayIndex
+		if realIdx < len(modes) {
+			m.modeIndex = realIdx
 			m.notify("mode: " + currentMode(m.modeIndex).name)
 		}
 		m.closeOverlay()
 
 	case strings.HasPrefix(m.overlay, "Models ·"):
 		provider := m.cfg.Providers[m.cfg.CurrentProvider]
-		if m.overlayIndex < len(provider.Models) {
-			m.cfg.SetSelectedModel(m.cfg.CurrentProvider, provider.Models[m.overlayIndex])
+		if realIdx < len(provider.Models) {
+			m.cfg.SetSelectedModel(m.cfg.CurrentProvider, provider.Models[realIdx])
 			_ = m.cfg.Save()
-			m.agent.Cfg = m.cfg
+			m.syncAgentCfg()
 		}
 		m.closeOverlay()
 
 	case strings.HasPrefix(m.overlay, "Effort · "):
 		levels := agent.EffortLevels(m.cfg.CurrentModel)
-		if m.overlayIndex < len(levels) {
-			value := levels[m.overlayIndex]
+		if realIdx < len(levels) {
+			value := levels[realIdx]
 			if value == "none" {
 				value = ""
 			}
@@ -165,14 +263,14 @@ func (m *Model) selectOverlayItem() {
 
 	case m.overlay == "Providers":
 		names := sortedProviderNames(m.cfg)
-		if m.overlayIndex < len(names) {
-			m.applyProviderSwitch(names[m.overlayIndex])
+		if realIdx < len(names) {
+			m.applyProviderSwitch(names[realIdx])
 		}
 		m.closeOverlay()
 
 	case m.overlay == "Resume conversation":
-		if m.overlayIndex < len(m.resumeRecords) {
-			record := m.resumeRecords[m.overlayIndex]
+		if realIdx < len(m.resumeRecords) {
+			record := m.resumeRecords[realIdx]
 			m.closeOverlay()
 			m.blocks = nil
 			m.activeAssistant, m.activeTool = -1, -1
@@ -196,15 +294,15 @@ func (m *Model) selectOverlayItem() {
 		}
 
 	case m.overlay == "Export conversation":
-		if m.overlayIndex < 3 {
+		if realIdx < 3 {
 			formats := []string{"markdown", "json", "text"}
-			m.applyExport(formats[m.overlayIndex])
+			m.applyExport(formats[realIdx])
 		}
 		m.closeOverlay()
 
 	case m.overlay == "Settings":
-		if m.overlayIndex < len(m.overlayItems) {
-			label := m.overlayItems[m.overlayIndex].label
+		if realIdx < len(m.overlayItems) {
+			label := m.overlayItems[realIdx].label
 			switch {
 			case label == "Mihani Mode (no prompts)":
 				m.toggleMihaniMode()
@@ -222,14 +320,21 @@ func (m *Model) selectOverlayItem() {
 				m.relayout()
 				m.openOverlay("Settings", m.settingsItems())
 				return
-			case strings.HasPrefix(label, "Personal API key · "):
-				short := strings.TrimPrefix(label, "Personal API key · ")
-				for _, id := range []string{config.BuiltinPrimary, config.BuiltinSecondary} {
-					if m.cfg.Providers[id].Label == short {
-						m.openKeyEditor(id)
-						return
-					}
+			case label == "Mihani account":
+				m.closeOverlay()
+				if m.cfg.SignedIn() {
+					m.appendBlock(&block{kind: blockInfo, content: m.usageReport()})
+				} else {
+					m.openLogin()
 				}
+				return
+			case label == "Weekly usage":
+				m.closeOverlay()
+				m.appendBlock(&block{kind: blockInfo, content: m.usageReport()})
+				if m.cfg.SignedIn() {
+					m.refreshUsageCmd()
+				}
+				return
 			}
 		}
 		m.closeOverlay()
@@ -243,19 +348,24 @@ func (m *Model) overlayView() string {
 	// Full width: a narrow centered box clips the detail column mid-word and
 	// the terminal paints the cut as broken fragments ("e....", "poin...").
 	boxWidth := maxInt(60, m.width-2)
-	rows := make([]string, 0, len(m.overlayItems))
-	if len(rows) == 0 && len(m.overlayItems) == 0 {
-		rows = append(rows, lipgloss.NewStyle().Foreground(colDim).Render("nothing to show"))
+	vis := m.visibleOverlayIndices()
+	rows := make([]string, 0, len(vis))
+	if len(vis) == 0 {
+		msg := "nothing to show"
+		if m.overlayQuery != "" {
+			msg = fmt.Sprintf("no matches for %q", m.overlayQuery)
+		}
+		rows = append(rows, lipgloss.NewStyle().Foreground(colDim).Render(msg))
 	}
 	start := 0
-	end := len(m.overlayItems)
+	end := len(vis)
 	const visible = 12
-	if len(m.overlayItems) > visible {
-		start = maxInt(0, minInt(len(m.overlayItems)-visible, m.overlayIndex-visible/2))
+	if len(vis) > visible {
+		start = maxInt(0, minInt(len(vis)-visible, m.overlayIndex-visible/2))
 		end = start + visible
 	}
 	for i := start; i < end; i++ {
-		item := m.overlayItems[i]
+		item := m.overlayItems[vis[i]]
 		style := lipgloss.NewStyle().Foreground(colDim)
 		prefix := "  "
 		if i == m.overlayIndex {
@@ -273,14 +383,27 @@ func (m *Model) overlayView() string {
 		}
 		rows = append(rows, style.Render(line))
 	}
-	hint := lipgloss.NewStyle().Foreground(colFaint).Render("↑↓ navigate · enter select · esc close")
-	body := lipgloss.JoinVertical(lipgloss.Left,
+	hintText := "↑↓ navigate · enter select · esc close"
+	if m.overlaySearchable() {
+		hintText = "type to filter · ↑↓ navigate · enter select · esc clear/close"
+	}
+	hint := lipgloss.NewStyle().Foreground(colFaint).Render(hintText)
+	parts := []string{
 		lipgloss.NewStyle().Bold(true).Foreground(colAccent).Render(m.overlay),
-		"",
-		strings.Join(rows, "\n"),
-		"",
-		hint,
-	)
+	}
+	if m.overlaySearchable() {
+		var searchLine string
+		if m.overlayQuery == "" {
+			searchLine = lipgloss.NewStyle().Foreground(colFaint).Render(
+				fmt.Sprintf("filter: (type to search %d items)", len(m.overlayItems)))
+		} else {
+			searchLine = lipgloss.NewStyle().Foreground(colBright).Render("filter: "+m.overlayQuery+"▎") +
+				lipgloss.NewStyle().Foreground(colFaint).Render(fmt.Sprintf("  (%d/%d)", len(vis), len(m.overlayItems)))
+		}
+		parts = append(parts, searchLine)
+	}
+	parts = append(parts, "", strings.Join(rows, "\n"), "", hint)
+	body := lipgloss.JoinVertical(lipgloss.Left, parts...)
 	box := lipgloss.NewStyle().
 		Border(boxBorder()).
 		BorderForeground(colBorder).
@@ -303,8 +426,9 @@ func (m *Model) command(s string) tea.Cmd {
 			rows = append(rows, fmt.Sprintf("%-11s %s", item.name, item.description))
 		}
 		keys := "enter send · ctrl+j newline · tab cycle modes · shift+tab Mihani Mode (no prompts) · esc (twice) stop request\n" +
-			"ctrl+n new session · ctrl+q quit · ctrl+r cycle reasoning effort · ctrl+up/ctrl+down prompt history\n" +
-			"!command run a shell command · #note save project memory to .mihani.md · @file inline a file's contents\n" +
+			"ctrl+b toggle sidebar · ctrl+o expand/collapse tool output · ctrl+n new session · ctrl+q quit\n" +
+			"ctrl+r cycle reasoning effort · ctrl+up/ctrl+down prompt history · @file fuzzy file picker\n" +
+			"!command run a shell command · #note save project memory to .mihani.md · /diff inspect workspace diff\n" +
 			"pasting a multiline block keeps it in the composer as one message (enter sends it whole)\n" +
 			"↑↓/pgup/pgdn scroll · drag to select text, release copies it\n" +
 			"click a message → revert/fork/copy menu · click elsewhere closes the menu\n" +
@@ -313,18 +437,42 @@ func (m *Model) command(s string) tea.Cmd {
 			"ctrl+c cancel request or quit"
 		m.appendBlock(&block{kind: blockInfo, content: "Commands\n" + strings.Join(rows, "\n") + "\n\nKeys\n" + keys})
 
+	// Switching provider or model mid-turn would change the credential and
+	// model under the running request while its history is being built, so the
+	// selection is refused until the turn finishes. /clear and /new drop the
+	// transcript the agent is still writing into, so they wait too.
 	case "/clear":
+		if m.busy {
+			m.notify("wait for the current turn to finish")
+			return nil
+		}
 		m.blocks = nil
-		m.activeAssistant, m.activeTool = -1, -1
+		m.activeAssistant, m.activeTool, m.activeThinking = -1, -1, -1
+		m.toolBlocks = nil
+		m.sessionChanges = nil
+		m.changeOrder = nil
+		m.activeRaw.Reset()
 		m.tokens = 0
-		m.agent.Reset()
+		if m.agent != nil {
+			m.agent.Reset()
+		}
 		m.view.SetContent("")
 
 	case "/new":
-		m.agent.Close()
-		m.agent.Reset()
+		if m.busy {
+			m.notify("wait for the current turn to finish")
+			return nil
+		}
+		if m.agent != nil {
+			m.agent.Close()
+			m.agent.Reset()
+		}
 		m.blocks = nil
-		m.activeAssistant, m.activeTool = -1, -1
+		m.activeAssistant, m.activeTool, m.activeThinking = -1, -1, -1
+		m.toolBlocks = nil
+		m.sessionChanges = nil
+		m.changeOrder = nil
+		m.activeRaw.Reset()
 		m.tokens = 0
 		m.sessionID = session.NewID()
 		m.appendBlock(&block{kind: blockInfo, content: "started new session " + shortID(m.sessionID)})
@@ -393,7 +541,60 @@ func (m *Model) command(s string) tea.Cmd {
 	case "/mihani":
 		m.toggleMihaniMode()
 
+	case "/login":
+		if m.busy {
+			m.notify("wait for the current turn to finish")
+			return nil
+		}
+		if m.cfg.SignedIn() {
+			a := m.cfg.BuiltinAccount()
+			who := "this device"
+			if a != nil && a.Email != "" {
+				who = a.Email
+			}
+			m.notify("already signed in as " + who + " — /logout to switch accounts")
+			return nil
+		}
+		if !m.cfg.SignedIn() && m.cfg.CurrentProvider != config.BuiltinPrimary {
+			m.cfg.CurrentProvider = config.BuiltinPrimary
+		}
+		m.openLogin()
+		return m.refreshUsageCmd()
+
+	case "/logout":
+		if m.busy {
+			m.notify("wait for the current turn to finish")
+			return nil
+		}
+		if !m.cfg.SignedIn() {
+			m.notify("not signed in")
+			return nil
+		}
+		if err := m.cfg.SignOut(); err != nil {
+			m.appendBlock(&block{kind: blockError, content: "could not sign out: " + err.Error()})
+			return nil
+		}
+		m.syncAgentCfg()
+		m.quotaKnown = false
+		m.quota = mihaniapi.Quota{}
+		m.planEmail, m.planName = "", ""
+		m.appendBlock(&block{kind: blockInfo, content: "signed out — the stored API key was removed from this machine. Run /login to authorize again."})
+		m.relayout()
+		return nil
+
+	case "/usage":
+		report := m.usageReport()
+		m.appendBlock(&block{kind: blockInfo, content: report})
+		if m.cfg.SignedIn() {
+			return m.refreshUsageCmd()
+		}
+		return nil
+
 	case "/providers":
+		if m.busy {
+			m.notify("wait for the current turn to finish before switching provider")
+			return nil
+		}
 		items := make([]overlayItem, 0, len(m.cfg.Providers))
 		for _, name := range sortedProviderNames(m.cfg) {
 			provider := m.cfg.Providers[name]
@@ -407,6 +608,10 @@ func (m *Model) command(s string) tea.Cmd {
 		m.openOverlay("Providers", items)
 
 	case "/models":
+		if m.busy {
+			m.notify("wait for the current turn to finish before switching model")
+			return nil
+		}
 		provider, ok := m.cfg.Providers[m.cfg.CurrentProvider]
 		if !ok || len(provider.Models) == 0 {
 			m.appendBlock(&block{kind: blockInfo, content: "no models listed for " + m.cfg.CurrentProvider})
@@ -494,8 +699,26 @@ func (m *Model) command(s string) tea.Cmd {
 		m.appendBlock(&block{kind: blockInfo, content: result})
 
 	case "/compact":
-		m.appendBlock(&block{kind: blockInfo, content: m.agent.CompactNow()})
-		m.syncContext()
+		if m.busy {
+			m.notify("wait for the current turn to finish")
+			return nil
+		}
+		if (len(fields) > 1 && strings.EqualFold(fields[1], "fast")) || m.agent == nil || len(m.agent.History()) < 4 {
+			m.appendBlock(&block{kind: blockInfo, content: m.agent.CompactNow()})
+			m.syncContext()
+			return nil
+		}
+		m.notify("summarizing earlier turns with model…")
+		return m.compactSmartCmd()
+
+	case "/diff":
+		m.openDiffViewer()
+
+	case "/sidebar":
+		m.toggleSidebar()
+
+	case "/expand":
+		m.toggleExpandTools()
 
 	case "/todos":
 		if i := m.lastTodoIndex(); i >= 0 {
@@ -627,17 +850,20 @@ func (m *Model) command(s string) tea.Cmd {
 		m.openEffortMenu()
 
 	case "/refresh":
+		// The Mihani provider's catalogue is served by the live API, so it is
+		// refreshable too — new models appear there long before a release.
 		targets := []string{}
 		for _, name := range sortedProviderNames(m.cfg) {
 			p := m.cfg.Providers[name]
-			if !m.cfg.IsBuiltinProvider(name) && p.BaseURL != "" {
+			if p.BaseURL != "" {
 				targets = append(targets, name)
 			}
 		}
 		if len(targets) == 0 {
-			m.appendBlock(&block{kind: blockInfo, content: "no custom providers to refresh — add one with /connect"})
+			m.appendBlock(&block{kind: blockInfo, content: "no providers with an endpoint to refresh — add one with /connect"})
 			return nil
 		}
+		m.notify("refreshing model lists…")
 		return m.refreshProvidersCmd(targets)
 
 	case "/update":
@@ -653,6 +879,18 @@ func (m *Model) command(s string) tea.Cmd {
 		return tea.Quit
 
 	default:
+		// Check custom project/user slash commands (.mihani/commands/<name>.md).
+		cmdName := strings.TrimPrefix(strings.ToLower(fields[0]), "/")
+		for _, custom := range customcmds.Discover(m.root) {
+			if custom.Name == cmdName {
+				if m.busy {
+					m.notify("wait for the current turn to finish")
+					return nil
+				}
+				rawArgs := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(s), fields[0]))
+				return m.startTurn(custom.Expand(rawArgs))
+			}
+		}
 		m.appendBlock(&block{kind: blockError, content: "unknown command: " + fields[0] + " - try /help"})
 	}
 	return nil
@@ -715,7 +953,7 @@ func (m *Model) setEffort(level string) {
 		m.notify("Could not save: " + err.Error())
 		return
 	}
-	m.agent.Cfg = m.cfg
+	m.syncAgentCfg()
 	if level == "" {
 		m.notify("effort for " + m.cfg.CurrentModel + ": none (provider default)")
 	} else {
@@ -754,17 +992,28 @@ func (m *Model) settingsItems() []overlayItem {
 	if m.mihaniMode {
 		mihani = "ON - tools run without asking · Shift+Tab disarms"
 	}
-	reset := usage.NextReset(m.cfg.CurrentProvider)
-	resetLabel := "-"
-	if !reset.IsZero() {
-		resetLabel = time.Until(reset).Round(time.Minute).String()
-	}
-	builtin := m.cfg.IsBuiltinProvider(m.cfg.CurrentProvider)
-	used := "$0.00"
-	if builtin {
-		used = fmt.Sprintf("$%.2f · oldest entry clears in %s", m.spend, resetLabel)
-	} else {
-		used = fmt.Sprintf("$%.2f tracked - not capped (your own credentials)", m.spend)
+	account := m.cfg.BuiltinAccount()
+	signedIn := m.cfg.SignedIn()
+	mihaniAccount := "not signed in - /login to authorize"
+	usageLine := "-"
+	if signedIn && account == nil {
+		// A carried-over key works, but the plan and usage meter need the
+		// account from a /login round trip.
+		mihaniAccount = "signed in with a stored key - /login to attach your account and usage"
+	} else if signedIn {
+		mihaniAccount = account.Email + " · " + planLabel(account.Plan) + " plan  (/logout to switch)"
+		switch {
+		case m.quotaKnown && m.quota.Limit > 0:
+			usageLine = fmt.Sprintf("%s / %s tokens this week (%.0f%%)",
+				formatCount(m.quota.Used), formatCount(m.quota.Limit), m.quota.Percent())
+			if reset := m.quota.Reset(); !reset.IsZero() {
+				usageLine += " · refills in " + time.Until(reset).Round(time.Minute).String()
+			}
+		case m.quotaKnown:
+			usageLine = "this plan does not publish a token cap"
+		default:
+			usageLine = "not fetched yet - run /usage"
+		}
 	}
 	plain := "off - Unicode borders (recommended)"
 	if plainUI {
@@ -774,18 +1023,8 @@ func (m *Model) settingsItems() []overlayItem {
 		{label: "Mihani Mode (no prompts)", detail: mihani + "  (enter toggles)"},
 		{label: "Auto confirm", detail: auto + "  (enter toggles)"},
 		{label: "Plain UI (ASCII)", detail: plain + "  (enter toggles)"},
-		{label: "Daily budget", detail: fmt.Sprintf("$%.2f on Mihani built-in endpoints only", m.cfg.Budget())},
-		{label: "Used (24h)", detail: used},
-	}
-	// Personal keys: the user's own credentials for a built-in endpoint, used
-	// automatically when the shared daily credit runs out.
-	for _, id := range []string{config.BuiltinPrimary, config.BuiltinSecondary} {
-		p := m.cfg.Providers[id]
-		detail := config.MaskedKey(p.PersonalKey) + "  (enter to set/clear)"
-		if p.PersonalKey != "" {
-			detail += " · auto-fallback on"
-		}
-		items = append(items, overlayItem{label: "Personal API key · " + p.Label, detail: detail})
+		{label: "Mihani account", detail: mihaniAccount},
+		{label: "Weekly usage", detail: usageLine},
 	}
 	items = append(items,
 		overlayItem{label: "Max iterations", detail: fmt.Sprintf("%d tool loops per turn", effectiveIterations(m.cfg))},
@@ -834,7 +1073,7 @@ func (m *Model) updateKeyEditor(key tea.KeyMsg) tea.Cmd {
 			secrets.Register(value)
 			m.notify("Personal key saved for " + p.Label + " - auto-fallback armed")
 		}
-		m.agent.Cfg = m.cfg
+		m.syncAgentCfg()
 		m.closeKeyEditor()
 		return nil
 	}
@@ -889,7 +1128,7 @@ func (m *Model) applyProviderSwitch(name string) {
 		m.cfg.CurrentModel = model
 	}
 	_ = m.cfg.Save()
-	m.agent.Cfg = m.cfg
+	m.syncAgentCfg()
 	m.refreshSpend()
 }
 

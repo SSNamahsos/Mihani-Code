@@ -18,8 +18,10 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/SSNamahsos/Mihani-Code/internal/agent"
+	customcmds "github.com/SSNamahsos/Mihani-Code/internal/commands"
 	"github.com/SSNamahsos/Mihani-Code/internal/config"
 	"github.com/SSNamahsos/Mihani-Code/internal/gitx"
+	"github.com/SSNamahsos/Mihani-Code/internal/mihaniapi"
 	"github.com/SSNamahsos/Mihani-Code/internal/secrets"
 	"github.com/SSNamahsos/Mihani-Code/internal/session"
 	"github.com/SSNamahsos/Mihani-Code/internal/tools"
@@ -89,6 +91,9 @@ type modelsMsg struct {
 // shellDoneMsg carries the output of a "! command" shell passthrough.
 type shellDoneMsg struct{ output string }
 
+// compactDoneMsg carries the result of an asynchronous smart /compact run.
+type compactDoneMsg struct{ report string }
+
 type commandItem struct {
 	name        string
 	description string
@@ -105,11 +110,17 @@ var commands = []commandItem{
 	{name: "/effort", description: "Set reasoning effort for the active model (ctrl+r cycles it)"},
 	{name: "/mode", description: "Switch between build, plan, research, and ask"},
 	{name: "/mihani", description: "Toggle Mihani Mode - tools run without asking (Shift+Tab)"},
+	{name: "/login", description: "Sign in to your Mihani account (Plus or higher)"},
+	{name: "/logout", description: "Sign out of the Mihani provider"},
+	{name: "/usage", description: "Show Mihani plan and weekly usage"},
 	{name: "/providers", description: "Show configured AI providers"},
 	{name: "/models", description: "Show models for the active provider"},
 	{name: "/refresh", description: "Re-fetch model lists for custom providers"},
 	{name: "/connect", description: "Connect a provider and discover its models"},
 	{name: "/git", description: "Show git status or diff"},
+	{name: "/diff", description: "Open scrollable workspace unified diff viewer"},
+	{name: "/sidebar", description: "Toggle the session sidebar (ctrl+b)"},
+	{name: "/expand", description: "Expand or collapse tool output cards (ctrl+o)"},
 	{name: "/status", description: "Show workspace and session status"},
 	{name: "/session", description: "Show the current session ID"},
 	{name: "/mcp", description: "Show configured MCP servers"},
@@ -168,6 +179,7 @@ type Model struct {
 	approvalTool    string
 	approvalDetail  string
 	approvalPreview string
+	approvalPattern string
 	approveAll      bool
 
 	pendingAsk  chan string
@@ -176,11 +188,36 @@ type Model struct {
 	askIndex    int
 	askCustom   bool
 
-	overlay       string
-	overlayItems  []overlayItem
-	overlayIndex  int
-	resumeRecords []session.Record
-	msgMenuIndex  int // transcript index of the user message opened from the action menu
+	overlay         string
+	overlayItems    []overlayItem
+	overlayIndex    int
+	overlayQuery    string
+	overlayFiltered []int
+	resumeRecords   []session.Record
+	msgMenuIndex    int // transcript index of the user message opened from the action menu
+
+	// Parallel tool block lookup (ToolCallID -> block index).
+	toolBlocks map[string]int
+
+	// Session file modifications tracked for sidebar stats and /diff.
+	sessionChanges map[string]tools.FileChange
+	changeOrder    []string
+
+	// Collapsible right sidebar (ctrl+b / /sidebar).
+	sidebarOpen        bool
+	sidebarUserToggled bool
+
+	// Full-screen scrollable /diff viewer.
+	diffOpen bool
+	diffVp   viewport.Model
+
+	// Live fuzzy @file autocomplete picker state.
+	atFiles        []string
+	atFilesAt      time.Time
+	atIndex        int
+	atDismissed    bool
+	atDismissRow   int
+	atDismissStart int
 
 	// Update check / self-update state. The check is a plain HTTPS call to
 	// GitHub (no model, zero tokens); the modal shows the changelog + source.
@@ -203,6 +240,19 @@ type Model struct {
 	connectName   string
 	connectURL    string
 	connectError  string
+
+	// Mihani site sign-in (the built-in provider). The account + key live in
+	// cfg; these fields are the modal's transient state and the cached usage.
+	loginOpen   bool
+	loggingIn   bool
+	loginField  int
+	loginInput  *Composer
+	loginFields [2]string
+	loginError  string
+	planEmail   string
+	planName    string
+	quota       mihaniapi.Quota
+	quotaKnown  bool
 
 	keyEditOpen   bool
 	keyEditTarget string
@@ -291,6 +341,9 @@ func New(cfg config.Config, version, resumeID, initialPrompt string) (Model, err
 	connectInput := newComposer()
 	connectInput.SetHeight(1)
 
+	loginInput := newComposer()
+	loginInput.SetHeight(1)
+
 	m := Model{
 		cfg:             cfg,
 		root:            root,
@@ -298,6 +351,7 @@ func New(cfg config.Config, version, resumeID, initialPrompt string) (Model, err
 		input:           ta,
 		view:            viewport.New(0, 10),
 		connectInput:    connectInput,
+		loginInput:      loginInput,
 		out:             os.Stdout,
 		agent:           &agent.Agent{Cfg: cfg, Root: root},
 		activeAssistant: -1,
@@ -310,6 +364,7 @@ func New(cfg config.Config, version, resumeID, initialPrompt string) (Model, err
 		mihaniMode:      cfg.MihaniMode,
 	}
 	m.agent.MaxIterations = cfg.MaxIterations
+	m.refreshUsage()
 	m.refreshSpend()
 	m.refreshBranch()
 	// Local endpoints (ollama & co.) must list what is actually installed;
@@ -331,6 +386,9 @@ func New(cfg config.Config, version, resumeID, initialPrompt string) (Model, err
 	for _, p := range cfg.Providers {
 		if p.PersonalKey != "" {
 			secrets.Register(p.PersonalKey)
+		}
+		if p.Account != nil && p.Account.Session != "" {
+			secrets.Register(p.Account.Session)
 		}
 	}
 	if initialPrompt != "" {
@@ -601,7 +659,11 @@ func Run(cfg config.Config, version, resumeID, initialPrompt string) error {
 	return runErr
 }
 
-func (m *Model) Init() tea.Cmd { return m.checkUpdateCmd() }
+func (m *Model) Init() tea.Cmd {
+	// The update check and the weekly usage fetch are independent background
+	// requests; Batched so a slow GitHub never delays the quota meter.
+	return tea.Batch(m.checkUpdateCmd(), m.refreshUsageCmd())
+}
 
 func tick() tea.Cmd {
 	return tea.Tick(120*time.Millisecond, func(t time.Time) tea.Msg { return tickMsg(t) })
@@ -635,6 +697,29 @@ func logPanic(r any) {
 	fmt.Fprintf(f, "%s panic: %v\n%s\n", time.Now().Format("2006-01-02 15:04:05"), r, debug.Stack())
 }
 
+// safeCmd wraps a tea.Cmd so a panic inside it becomes a normal message
+// instead of killing the process. bubbletea runs commands on their own
+// goroutines and its own recover path shuts the program down, so a panic in
+// a background command (a provider call, a discovery request, a download) was
+// an instant CLI crash. This keeps the terminal alive and reports the problem.
+func safeCmd(cmd tea.Cmd) tea.Cmd {
+	if cmd == nil {
+		return nil
+	}
+	return func() (msg tea.Msg) {
+		defer func() {
+			if r := recover(); r != nil {
+				logPanic(r)
+				msg = errMsg{err: fmt.Errorf("background task failed: %v", r)}
+			}
+		}()
+		return cmd()
+	}
+}
+
+// errMsg surfaces a background failure in the transcript.
+type errMsg struct{ err error }
+
 func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch x := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -650,7 +735,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.MouseMsg:
 		mouseDebugLog(x, m)
-		if m.connectOpen || m.keyEditOpen || m.updateOpen || m.pendingApproval != nil || m.pendingAsk != nil {
+		if m.connectOpen || m.loginOpen || m.keyEditOpen || m.updateOpen || m.diffOpen || m.pendingApproval != nil || m.pendingAsk != nil {
 			// Modals own the screen: drop the mouse rather than breaking out
 			// of the switch, which hands the message to the composer below.
 			return m, nil
@@ -708,6 +793,12 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case modelsMsg:
 		return m, m.finishConnect(x)
+
+	case loginDoneMsg:
+		return m, m.finishLogin(x)
+
+	case usageDoneMsg:
+		return m, m.finishUsage(x)
 
 	case refreshMsg:
 		return m, m.finishRefresh(x)
@@ -782,14 +873,39 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.relayout()
 		return m, nil
 
+	case compactDoneMsg:
+		m.appendBlock(&block{kind: blockInfo, content: x.report})
+		m.syncContext()
+		m.relayout()
+		return m, nil
+
+	case errMsg:
+		// A background command panicked; the app is still alive and the user
+		// gets a readable note instead of a vanished terminal.
+		m.appendBlock(&block{kind: blockError, content: "background task error: " + x.err.Error()})
+		m.status = "ready"
+		m.relayout()
+		return m, nil
+
 	case resultMsg:
 		cmd := m.finishTurn(x)
 		return m, cmd
 	}
 
+	prevAtH := m.atPickerHeight()
+	prevCmdH := m.paletteHeight()
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(msg)
+	if m.atDismissed {
+		// Clear dismissal once the cursor leaves the dismissed @ token.
+		if _, start, ok := m.activeAtToken(); !ok || start != m.atDismissStart || m.input.row != m.atDismissRow {
+			m.atDismissed = false
+		}
+	}
 	m.resizeComposer()
+	if m.atPickerHeight() != prevAtH || m.paletteHeight() != prevCmdH {
+		m.relayout()
+	}
 	return m, cmd
 }
 
@@ -845,12 +961,20 @@ func (m *Model) handleKey(x tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 			m.closeConnect()
 			return m, nil, true
 		}
+		if m.loginOpen {
+			m.closeLogin()
+			return m, nil, true
+		}
 		if m.keyEditOpen {
 			m.closeKeyEditor()
 			return m, nil, true
 		}
 		if m.updateOpen {
 			m.closeUpdate()
+			return m, nil, true
+		}
+		if m.diffOpen {
+			m.closeDiffViewer()
 			return m, nil, true
 		}
 		if m.overlay != "" {
@@ -873,11 +997,17 @@ func (m *Model) handleKey(x tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 	case m.connectOpen:
 		return m, m.updateConnectKey(x), true
 
+	case m.loginOpen:
+		return m, m.updateLoginKey(x), true
+
 	case m.keyEditOpen:
 		return m, m.updateKeyEditor(x), true
 
 	case m.updateOpen:
 		return m, m.updateKey(x), true
+
+	case m.diffOpen:
+		return m, m.updateDiffKey(x), true
 
 	case m.overlay != "":
 		return m, m.updateOverlayKey(x), true
@@ -888,6 +1018,13 @@ func (m *Model) handleKey(x tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 			m.answerApproval(true)
 		case "a", "A":
 			m.approveAll = true
+			m.answerApproval(true)
+		case "p", "P":
+			if m.approvalPattern != "" {
+				m.cfg.AddAllowPattern(m.approvalPattern)
+				_ = m.cfg.Save()
+				m.notify("Saved allow rule: " + m.approvalPattern)
+			}
 			m.answerApproval(true)
 		case "n", "N", "esc":
 			m.answerApproval(false)
@@ -942,6 +1079,16 @@ func (m *Model) handleKey(x tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 			return m, tick(), true
 		}
 		m.escArmed = false
+		if m.showAtPicker() {
+			if _, start, ok := m.activeAtToken(); ok {
+				m.atDismissed = true
+				m.atDismissRow = m.input.row
+				m.atDismissStart = start
+				m.atIndex = 0
+				m.relayout()
+			}
+			return m, nil, true
+		}
 		if m.showCommands() {
 			m.input.Reset()
 			m.commandIndex = 0
@@ -962,6 +1109,17 @@ func (m *Model) handleKey(x tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 	// they scroll the transcript; a grown (multiline) composer keeps them for
 	// cursor movement instead.
 	case key == "up", key == "down":
+		if m.showAtPicker() {
+			items := m.filteredAtFiles()
+			if len(items) > 0 {
+				if key == "down" {
+					m.atIndex = (m.atIndex + 1) % len(items)
+				} else {
+					m.atIndex = (m.atIndex - 1 + len(items)) % len(items)
+				}
+			}
+			return m, nil, true
+		}
 		if m.showCommands() {
 			// Palette navigation: never let the arrows fall through to the
 			// textinput, they would be swallowed as no-ops.
@@ -1017,6 +1175,14 @@ func (m *Model) handleKey(x tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 		m.cycleEffort()
 		return m, nil, true
 
+	case key == "ctrl+b":
+		m.toggleSidebar()
+		return m, tick(), true
+
+	case key == "ctrl+o":
+		m.toggleExpandTools()
+		return m, tick(), true
+
 	case key == "ctrl+up":
 		m.historyPrev()
 		return m, nil, true
@@ -1035,6 +1201,17 @@ func (m *Model) handleKey(x tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 			return m, tick(), true
 		}
 		return m, nil, false
+
+	case m.showAtPicker() && (key == "tab" || key == "enter"):
+		items := m.filteredAtFiles()
+		if len(items) > 0 {
+			if m.atIndex >= len(items) {
+				m.atIndex = 0
+			}
+			m.applyAtSelection(items[m.atIndex])
+			m.relayout()
+			return m, nil, true
+		}
 
 	case m.showCommands():
 		items := m.filteredCommands()
@@ -1180,6 +1357,19 @@ func (m *Model) pasteBurstEnter() bool {
 func (m *Model) setMihaniMode(on bool) {
 	m.mihaniMode = on
 	m.cfg.MihaniMode = on
+	m.syncAgentCfg()
+}
+
+// syncAgentCfg hands the current config to the agent. It is a no-op while a
+// turn is running: startTurn already gave the agent a private snapshot for
+// that turn, and writing the field from the UI goroutine while the agent
+// goroutine reads it is a data race (Go aborts on concurrent map access, which
+// is one of the ways the CLI used to crash). The next turn picks up the new
+// config on its own.
+func (m *Model) syncAgentCfg() {
+	if m.agent == nil || m.busy {
+		return
+	}
 	m.agent.Cfg = m.cfg
 }
 
@@ -1244,70 +1434,53 @@ func (m *Model) refreshBranch() {
 	}
 }
 
-// keyKindOf resolves the credential variant currently in force for billing
-// attribution. Non-built-in providers are personal by definition.
+// keyKindOf attributes usage to the right bucket. The Mihani provider runs on
+// the user's own account plan, so it is personal by definition; so is every
+// provider the user added with their own credentials.
 func (m *Model) keyKindOf() string {
-	if m.keyKind == usage.Personal {
-		return usage.Personal
-	}
-	if !m.cfg.IsBuiltinProvider(m.cfg.CurrentProvider) {
-		return usage.Personal
-	}
-	return usage.Embedded
+	return usage.Personal
 }
 
-// refreshSpend re-reads the rolling 24h totals for the active provider.
+// refreshSpend re-reads the rolling 24h totals for the active provider (used
+// only by user-added providers; the Mihani quota comes from the site).
 func (m *Model) refreshSpend() {
-	m.spend = usage.WindowSumFor(m.cfg.CurrentProvider, usage.Embedded)
+	m.spend = usage.WindowSumFor(m.cfg.CurrentProvider, "")
 	m.personalSpend = usage.WindowSumFor(m.cfg.CurrentProvider, usage.Personal)
 }
 
-// budgetBlock returns a user-facing message when the daily cap is exhausted,
-// or "" when the turn may proceed. Only built-in Mihani providers are capped;
-// when the user stored a personal key for that endpoint, Mihani fails over to
-// it instead of blocking.
+// budgetBlock returns a user-facing message when the turn cannot start, or ""
+// when it can. Two gates exist now:
+//
+//   - the Mihani provider needs a signed-in account with an API-enabled plan;
+//   - a user-added provider needs whatever credential its setup requires.
+//
+// There is no local USD cap any more: plan usage is metered by the site.
 func (m *Model) budgetBlock() string {
-	budget := m.cfg.BudgetEnforced(m.cfg.CurrentProvider)
-	if budget <= 0 {
+	if !m.cfg.IsBuiltinProvider(m.cfg.CurrentProvider) {
 		return ""
 	}
-	if m.embeddedSpend() < budget {
-		return ""
+	if !m.cfg.SignedIn() {
+		return "The Mihani provider needs a signed-in account.\nRun /login to authorize this CLI with your Mihani site account (Plus or higher includes API access)."
 	}
-	if p := m.cfg.Providers[m.cfg.CurrentProvider]; p.PersonalKey != "" {
-		return "" // failover handles it
+	// Plan gating only applies when the plan is actually known. A key carried
+	// over from an older release (or added by hand) has no account attached,
+	// and blocking on an assumed "free" would be wrong — the API itself is the
+	// authority, and a plan-less key gets a clear 401/403 if it cannot work.
+	if a := m.cfg.BuiltinAccount(); a != nil && a.Plan != "" && !config.PlanAllowsAPI(a.Plan) {
+		return fmt.Sprintf("Your Mihani plan is %s, which does not include API access.\nUpgrade to Plus or higher at %s, then run /login again.",
+			planLabel(a.Plan), mihaniapi.LoginPage)
 	}
-	reset := usage.NextReset(m.cfg.CurrentProvider)
-	when := "soon"
-	if !reset.IsZero() {
-		d := time.Until(reset).Round(time.Minute)
-		if d > 0 {
-			when = d.String()
-		}
-	}
-	return fmt.Sprintf(
-		"Mihani daily limit reached: $%.2f of $%.2f used in the last 24h. "+
-			"Budget resets in %s - add your own key via /settings → Personal API key, switch provider with /providers, use a free model, or raise budget_usd in settings.",
-		m.spend, budget, when)
+	return ""
 }
 
-// embeddedSpend is shared-key spend only - personal keys have their own quota.
+// embeddedSpend is kept for the helpers that still report local usage.
 func (m *Model) embeddedSpend() float64 {
 	return usage.WindowSumFor(m.cfg.CurrentProvider, usage.Embedded)
 }
 
-// pickKeyKind decides which credential variant serves this turn and prepares
-// an effective config carrying it. Returns "" for the shared embedded key.
+// pickKeyKind resolves the credential variant for this turn. The Mihani
+// provider always runs on the signed-in user's own key.
 func (m *Model) pickKeyKind() string {
-	budget := m.cfg.BudgetEnforced(m.cfg.CurrentProvider)
-	if budget <= 0 || m.embeddedSpend() < budget {
-		m.keyKind = ""
-		return ""
-	}
-	p := m.cfg.Providers[m.cfg.CurrentProvider]
-	if p.PersonalKey == "" {
-		return "" // caller blocks via budgetBlock
-	}
 	m.keyKind = usage.Personal
 	return usage.Personal
 }
@@ -1695,10 +1868,10 @@ func (m *Model) runShellPassthrough(command string) tea.Cmd {
 	m.status = "running shell"
 	m.refreshView()
 	root := m.root
-	return func() tea.Msg {
+	return safeCmd(func() tea.Msg {
 		out := (tools.Runner{Root: root}).Run(context.Background(), tools.ToolBash, map[string]any{"command": command})
 		return shellDoneMsg{output: out}
-	}
+	})
 }
 
 // appendProjectMemory handles "# note": the note lands in .mihani.md so every
@@ -1830,33 +2003,84 @@ func (m *Model) startTurn(prompt string) tea.Cmd {
 	a := m.agent
 	a.Cfg = cfg
 	a.Root = m.root
-	approve := func(name string, input map[string]any) bool {
-		if m.mihaniModeActive() {
+	// Snapshot the values the agent goroutine needs. Reading Model fields from
+	// that goroutine races with the UI loop mutating them (the runtime detects
+	// concurrent map read/write on cfg and aborts the process), so everything
+	// the turn touches is captured here, on the UI goroutine.
+	autoApprove := m.mihaniModeActive()
+	program := m.program
+	approve := approvalFuncWithRules(program, autoApprove, modeName, cfg, ctx)
+	emit := func(ev agent.Event) {
+		if program != nil {
+			program.Send(eventMsg(ev))
+		}
+	}
+	return tea.Sequence(tick(), safeCmd(func() tea.Msg {
+		return resultMsg{m.runTurn(ctx, expanded, modeName, approve, emit)}
+	}))
+}
+
+// approvalFunc builds the permission gate a turn uses. It is a named function
+// (not a closure trap) so the no-UI behaviour is directly testable: with no
+// program there is nobody to ask, and blocking on an unanswered channel is
+// exactly the "agent stops after a tool call" hang. It denies instead, and it
+// also gives up when the turn's context ends.
+func approvalFunc(program *tea.Program, autoApprove bool, modeName string, ctx context.Context) func(string, map[string]any) bool {
+	return approvalFuncWithRules(program, autoApprove, modeName, config.Config{}, ctx)
+}
+
+func approvalFuncWithRules(program *tea.Program, autoApprove bool, modeName string, cfg config.Config, ctx context.Context) func(string, map[string]any) bool {
+	return func(name string, input map[string]any) bool {
+		if autoApprove {
 			return true
 		}
+		canon := tools.Normalize(name)
 		if modeName == "plan" || modeName == "ask" {
-			switch name {
-			case tools.ToolWriteFile, tools.ToolEditFile, tools.ToolDeleteFile, tools.ToolBash:
-				m.program.Send(eventMsg(agent.Event{
-					Kind: "activity",
-					Text: modeName + " mode blocked " + name,
-				}))
+			switch canon {
+			case tools.ToolWriteFile, tools.ToolEditFile, tools.ToolMultiEdit, tools.ToolDeleteFile, tools.ToolBash:
+				if program != nil {
+					program.Send(eventMsg(agent.Event{Kind: "activity", Text: modeName + " mode blocked " + name}))
+				}
 				return false
 			}
 		}
+		if cfg.AllowsTool(canon, input) {
+			return true
+		}
+		if program == nil || ctx == nil {
+			return false
+		}
 		approval := make(chan bool, 1)
-		if m.program != nil {
-			m.program.Send(eventMsg(agent.Event{Kind: "permission", Tool: name, Input: input, Approval: approval}))
-		}
-		return <-approval
-	}
-	emit := func(ev agent.Event) {
-		if m.program != nil {
-			m.program.Send(eventMsg(ev))
+		program.Send(eventMsg(agent.Event{Kind: "permission", Tool: name, Input: input, Approval: approval}))
+		select {
+		case ok := <-approval:
+			return ok
+		case <-ctx.Done():
+			return false
 		}
 	}
-	return tea.Sequence(tick(), func() tea.Msg {
-		return resultMsg{m.runTurn(ctx, expanded, modeName, approve, emit)}
+}
+
+func (m *Model) toggleExpandTools() {
+	expandToolOutput = !expandToolOutput
+	for _, b := range m.blocks {
+		if b.kind == blockTool {
+			b.invalidate()
+		}
+	}
+	m.refreshView()
+	if expandToolOutput {
+		m.notify("Tool output expanded (ctrl+o to collapse)")
+	} else {
+		m.notify("Tool output compact (ctrl+o to expand)")
+	}
+}
+
+func (m *Model) compactSmartCmd() tea.Cmd {
+	a := m.agent
+	return safeCmd(func() tea.Msg {
+		report := a.CompactSmart(context.Background())
+		return compactDoneMsg{report: report}
 	})
 }
 
@@ -1950,6 +2174,11 @@ func (m *Model) finishTurn(x resultMsg) tea.Cmd {
 		m.queued = ""
 		return m.submit(queued)
 	}
+	// Refresh the weekly usage meter after every turn on the Mihani provider,
+	// so the number in the status bar tracks what the site actually billed.
+	if m.cfg.IsBuiltinProvider(m.cfg.CurrentProvider) && m.cfg.SignedIn() {
+		return m.refreshUsageCmd()
+	}
 	return nil
 }
 
@@ -1967,7 +2196,7 @@ func (m *Model) handle(e agent.Event) {
 		if e.Text == "" {
 			return
 		}
-		if m.activeThinking < 0 {
+		if m.activeThinking < 0 || m.activeThinking >= len(m.blocks) {
 			m.blocks = append(m.blocks, &block{kind: blockThinking})
 			m.activeThinking = len(m.blocks) - 1
 		}
@@ -1981,7 +2210,7 @@ func (m *Model) handle(e agent.Event) {
 			return
 		}
 		m.closeActiveThinking()
-		if m.activeAssistant < 0 {
+		if m.activeAssistant < 0 || m.activeAssistant >= len(m.blocks) {
 			m.blocks = append(m.blocks, &block{kind: blockAssistant})
 			m.activeAssistant = len(m.blocks) - 1
 			m.activeRaw.Reset()
@@ -2026,22 +2255,30 @@ func (m *Model) handle(e agent.Event) {
 			})
 			idx = len(m.blocks) - 1
 		}
+		if e.ToolCallID != "" {
+			if m.toolBlocks == nil {
+				m.toolBlocks = map[string]int{}
+			}
+			m.toolBlocks[e.ToolCallID] = idx
+		}
 		m.activeTool = idx
 		m.status = "running tool"
 		m.activity = e.Tool
 		m.refreshView()
 
 	case "tool_preview":
-		if m.activeTool >= 0 && m.activeTool < len(m.blocks) {
-			b := m.blocks[m.activeTool]
+		idx := m.toolBlockIndex(e.ToolCallID)
+		if idx >= 0 && idx < len(m.blocks) {
+			b := m.blocks[idx]
 			b.content = truncatePreview(e.ToolResult)
 			b.invalidate()
 			m.refreshView()
 		}
 
 	case "tool_output":
-		if m.activeTool >= 0 && m.activeTool < len(m.blocks) {
-			b := m.blocks[m.activeTool]
+		idx := m.toolBlockIndex(e.ToolCallID)
+		if idx >= 0 && idx < len(m.blocks) {
+			b := m.blocks[idx]
 			b.content = e.ToolResult
 			b.invalidate()
 			if strings.TrimSpace(e.ToolResult) == "" {
@@ -2054,8 +2291,9 @@ func (m *Model) handle(e agent.Event) {
 		}
 
 	case "tool_done":
-		if m.activeTool >= 0 && m.activeTool < len(m.blocks) {
-			b := m.blocks[m.activeTool]
+		idx := m.toolBlockIndex(e.ToolCallID)
+		if idx >= 0 && idx < len(m.blocks) {
+			b := m.blocks[idx]
 			if tools.Normalize(b.label) == tools.ToolBash && e.ToolResult != "" && !strings.Contains(e.ToolResult, "User declined") {
 				b.content = e.ToolResult
 			}
@@ -2078,9 +2316,17 @@ func (m *Model) handle(e agent.Event) {
 					b.detail = todoSummaryFromInput(e.Input)
 				}
 			}
+			if e.Change != nil {
+				m.recordFileChange(*e.Change)
+			}
 			b.finalized = true
 			b.invalidate()
-			m.activeTool = -1
+			if e.ToolCallID != "" && m.toolBlocks != nil {
+				delete(m.toolBlocks, e.ToolCallID)
+			}
+			if m.activeTool == idx {
+				m.activeTool = -1
+			}
 			if m.busy {
 				m.activity = "planning the next step"
 				m.status = m.activity
@@ -2092,9 +2338,10 @@ func (m *Model) handle(e agent.Event) {
 		m.pendingApproval = e.Approval
 		m.approvalTool = e.Tool
 		m.approvalDetail = summarizeInput(e.Tool, e.Input)
+		m.approvalPattern = config.PatternForCall(tools.Normalize(e.Tool), e.Input)
 		m.approvalPreview = ""
-		if m.activeTool >= 0 && m.activeTool < len(m.blocks) {
-			m.approvalPreview = m.blocks[m.activeTool].content
+		if idx := m.toolBlockIndex(e.ToolCallID); idx >= 0 && idx < len(m.blocks) {
+			m.approvalPreview = m.blocks[idx].content
 		}
 		m.status = "approval needed"
 
@@ -2347,12 +2594,35 @@ func (m *Model) showCommands() bool {
 	return strings.HasPrefix(value, "/") && !strings.ContainsAny(value, " \n")
 }
 
+func (m *Model) toolBlockIndex(callID string) int {
+	if callID != "" && m.toolBlocks != nil {
+		if idx, ok := m.toolBlocks[callID]; ok {
+			return idx
+		}
+	}
+	return m.activeTool
+}
+
 func (m *Model) filteredCommands() []commandItem {
 	query := strings.ToLower(m.input.Value())
 	items := make([]commandItem, 0, len(commands))
+	seen := map[string]bool{}
 	for _, item := range commands {
+		seen[item.name] = true
 		if query == "/" || strings.HasPrefix(item.name, query) {
 			items = append(items, item)
+		}
+	}
+	for _, custom := range customcmds.Discover(m.root) {
+		slashName := "/" + custom.Name
+		if seen[slashName] {
+			continue
+		}
+		if query == "/" || strings.HasPrefix(slashName, query) {
+			items = append(items, commandItem{
+				name:        slashName,
+				description: "[custom] " + custom.Description,
+			})
 		}
 	}
 	return items

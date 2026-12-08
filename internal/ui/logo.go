@@ -6,40 +6,46 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
+// logoBlock renders the Mihani Code terminal emblem on the home screen.
+// Every row is padded to an identical cell width so lipgloss joins it cleanly
+// beside the welcome menu.
 func logoBlock() string {
-	raw := []string{
-		`     ▄▄▄▄▄`,
-		`   ▄██▀▀▀██▄`,
-		`  ██   ▄▄   ██`,
-		` ██  ██  ██  ██`,
-		`██←██████████→██`,
-		` ██  ██  ██  ██`,
-		`  ██   ▀▀   ██`,
-		`   ▀██▄▄▄██▀`,
-		`     ▀▀▀▀▀`,
-	}
-	maxW := 0
-	for _, line := range raw {
-		if w := lipgloss.Width(line); w > maxW {
-			maxW = w
+	border := lipgloss.NewStyle().Foreground(colBorder)
+	g1 := lipgloss.NewStyle().Foreground(lipgloss.Color("#fab283")).Bold(true)
+	g2 := lipgloss.NewStyle().Foreground(lipgloss.Color("#f5a742")).Bold(true)
+	g3 := lipgloss.NewStyle().Foreground(lipgloss.Color("#e88c6a")).Bold(true)
+	g4 := lipgloss.NewStyle().Foreground(lipgloss.Color("#d4745c")).Bold(true)
+	g5 := lipgloss.NewStyle().Foreground(lipgloss.Color("#b5604e")).Bold(true)
+	prompt := lipgloss.NewStyle().Foreground(colAccent).Bold(true)
+	word := lipgloss.NewStyle().Foreground(colBright).Bold(true)
+
+	if plainUI {
+		rows := []string{
+			border.Render("+----------------+"),
+			border.Render("|") + "                " + border.Render("|"),
+			border.Render("|") + "    " + g1.Render("|\\    /|") + "    " + border.Render("|"),
+			border.Render("|") + "    " + g2.Render("| \\  / |") + "    " + border.Render("|"),
+			border.Render("|") + "    " + g3.Render("|  \\/  |") + "    " + border.Render("|"),
+			border.Render("|") + "    " + g4.Render("|      |") + "    " + border.Render("|"),
+			border.Render("|") + "    " + g5.Render("|      |") + "    " + border.Render("|"),
+			border.Render("|") + "   " + prompt.Render(">_") + " " + word.Render("mihani") + "    " + border.Render("|"),
+			border.Render("+----------------+"),
 		}
+		return strings.Join(rows, "\n")
 	}
-	core := lipgloss.NewStyle().Foreground(lipgloss.Color("#ff2a2a")).Bold(true)
-	ring := lipgloss.NewStyle().Foreground(lipgloss.Color("#ffd0d0")).Bold(true)
-	dim := lipgloss.NewStyle().Foreground(lipgloss.Color("#9a1c1c"))
-	out := make([]string, len(raw))
-	for i, line := range raw {
-		pad := maxW - lipgloss.Width(line)
-		left := pad / 2
-		line = strings.Repeat(" ", left) + line + strings.Repeat(" ", pad-left)
-		switch {
-		case strings.Contains(line, "←") || strings.Contains(line, "→"):
-			out[i] = ring.Render(line)
-		case strings.Contains(line, "▄▄▄") || strings.Contains(line, "▀▀▀"):
-			out[i] = dim.Render(line)
-		default:
-			out[i] = core.Render(line)
-		}
+
+	bL := border.Render("│")
+	bR := border.Render("│")
+	rows := []string{
+		border.Render("╭────────────────╮"),
+		bL + "                " + bR,
+		bL + "  " + g1.Render("██▄      ▄██") + "  " + bR,
+		bL + "  " + g2.Render("████▄  ▄████") + "  " + bR,
+		bL + "  " + g3.Render("██ ▀████▀ ██") + "  " + bR,
+		bL + "  " + g4.Render("██   ▀▀   ██") + "  " + bR,
+		bL + "  " + g5.Render("██        ██") + "  " + bR,
+		bL + "   " + prompt.Render("›_") + " " + word.Render("mihani") + "    " + bR,
+		border.Render("╰────────────────╯"),
 	}
-	return strings.Join(out, "\n")
+	return strings.Join(rows, "\n")
 }

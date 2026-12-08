@@ -164,10 +164,12 @@ func (m *Model) startConnect() tea.Cmd {
 	m.connectError = ""
 	m.connecting = true
 	client := &http.Client{Timeout: 15 * time.Second}
-	return func() tea.Msg {
-		models, err := providers.DiscoverModels(client, m.connectURL, key)
+	// Capture the URL now: the goroutine must not read Model state.
+	baseURL := m.connectURL
+	return safeCmd(func() tea.Msg {
+		models, err := providers.DiscoverModels(client, baseURL, key)
 		return modelsMsg{models: models, err: err}
-	}
+	})
 }
 
 // finishConnect persists a discovered provider or keeps the form open on error.
@@ -196,7 +198,7 @@ func (m *Model) finishConnect(x modelsMsg) tea.Cmd {
 	}
 	err := m.cfg.Save()
 	m.closeConnect()
-	m.agent.Cfg = m.cfg
+	m.syncAgentCfg()
 	switch {
 	case err != nil:
 		m.appendBlock(&block{kind: blockError, content: fmt.Sprintf("connected %s but could not save config: %v", name, err)})
@@ -222,20 +224,29 @@ type refreshMsg struct {
 // refreshProvidersCmd re-discovers models for user-added providers in the
 // background and reports back over refreshMsg.
 func (m *Model) refreshProvidersCmd(targets []string) tea.Cmd {
-	return func() tea.Msg {
+	// Snapshot everything the goroutine needs: reading m.cfg (a map) from the
+	// background goroutine races with UI mutations and crashes the process.
+	type target struct {
+		name, baseURL, key string
+	}
+	snap := make([]target, 0, len(targets))
+	for _, name := range targets {
+		p := m.cfg.Providers[name]
+		snap = append(snap, target{name: name, baseURL: p.BaseURL, key: m.cfg.Key(name)})
+	}
+	return safeCmd(func() tea.Msg {
 		client := &http.Client{Timeout: 15 * time.Second}
-		results := make(map[string]refreshResult, len(targets))
-		for _, name := range targets {
-			p := m.cfg.Providers[name]
-			models, err := providers.DiscoverModels(client, p.BaseURL, m.cfg.Key(name))
+		results := make(map[string]refreshResult, len(snap))
+		for _, t := range snap {
+			models, err := providers.DiscoverModels(client, t.baseURL, t.key)
 			if err != nil {
-				results[name] = refreshResult{err: err.Error()}
+				results[t.name] = refreshResult{err: err.Error()}
 				continue
 			}
-			results[name] = refreshResult{models: models}
+			results[t.name] = refreshResult{models: models}
 		}
 		return refreshMsg{results: results}
-	}
+	})
 }
 
 // finishRefresh applies refreshed model lists, persists them, and reports.
@@ -270,7 +281,7 @@ func (m *Model) finishRefresh(x refreshMsg) tea.Cmd {
 		m.appendBlock(&block{kind: blockError, content: "refreshed but could not save config: " + err.Error()})
 		return nil
 	}
-	m.agent.Cfg = m.cfg
+	m.syncAgentCfg()
 	m.appendBlock(&block{kind: blockInfo, content: "model refresh\n" + strings.Join(lines, "\n")})
 	m.relayout()
 	return nil

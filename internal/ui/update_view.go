@@ -71,10 +71,15 @@ func (m *Model) openUpdateModal() tea.Cmd {
 // fetchChangelogCmd pulls the detailed CHANGELOG section for the new release
 // (a raw file read from GitHub — no model, no tokens) and reports it.
 func (m *Model) fetchChangelogCmd() tea.Cmd {
-	return func() tea.Msg {
-		text, _ := update.Changelog(context.Background(), m.updateLatest.Tag)
-		return updateChangelogMsg{text: text}
+	release := m.updateLatest
+	if release == nil {
+		return nil
 	}
+	tag := release.Tag
+	return safeCmd(func() tea.Msg {
+		text, _ := update.Changelog(context.Background(), tag)
+		return updateChangelogMsg{text: text}
+	})
 }
 
 func (m *Model) closeUpdate() {
@@ -124,10 +129,14 @@ func (m *Model) updateScroll(n int) tea.Cmd {
 // applyUpdateCmd runs the download + self-update in the background and reports
 // over updateApplyMsg, so the UI stays responsive and esc can cancel.
 func (m *Model) applyUpdateCmd(ctx context.Context) tea.Cmd {
-	return func() tea.Msg {
-		note, willRestart, err := update.Apply(ctx, m.updateLatest)
-		return updateApplyMsg{note: note, willRestart: willRestart, err: err}
+	release := m.updateLatest
+	if release == nil {
+		return nil
 	}
+	return safeCmd(func() tea.Msg {
+		note, willRestart, err := update.Apply(ctx, release)
+		return updateApplyMsg{note: note, willRestart: willRestart, err: err}
+	})
 }
 
 // updateKey handles keys while the update modal is open.

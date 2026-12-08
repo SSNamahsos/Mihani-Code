@@ -338,20 +338,40 @@ func (b *block) renderTodo(w int, spinnerChar string) string {
 		Render(displayLines(header+"\n"+body.String(), 0))
 }
 
-const maxPreviewLines = 14
+const (
+	maxPreviewLines  = 14
+	maxExpandedLines = 120
+)
+
+// expandToolOutput toggles between compact 14-line tool previews and expanded
+// multi-screen tool/diff cards (toggled via Ctrl+O or /expand).
+var expandToolOutput bool
 
 // colorizeDiff tints unified-diff lines and caps their height.
 func colorizeDiff(diff string, w int) string {
+	limit := maxPreviewLines
+	if expandToolOutput {
+		limit = maxExpandedLines
+	}
+	return colorizeDiffLimit(diff, w, limit)
+}
+
+func colorizeDiffLimit(diff string, w, maxLines int) string {
 	added := lipgloss.NewStyle().Foreground(colGreen)
 	removed := lipgloss.NewStyle().Foreground(colRed)
+	hunk := lipgloss.NewStyle().Foreground(colCyan)
 	header := lipgloss.NewStyle().Foreground(colFaint)
 	lines := strings.Split(strings.TrimRight(diff, "\n"), "\n")
 	shown := 0
 	var out []string
 	for _, line := range lines {
-		if shown >= maxPreviewLines {
+		if maxLines > 0 && shown >= maxLines {
+			hint := ""
+			if !expandToolOutput {
+				hint = " (ctrl+o to expand)"
+			}
 			out = append(out, lipgloss.NewStyle().Foreground(colFaint).
-				Render(fmt.Sprintf("   … %d more line(s)", len(lines)-shown)))
+				Render(fmt.Sprintf("   … %d more line(s)%s", len(lines)-shown, hint)))
 			break
 		}
 		line = truncate.String(line, uint(maxInt(20, w-4)))
@@ -359,6 +379,8 @@ func colorizeDiff(diff string, w int) string {
 		case strings.HasPrefix(line, "+++"), strings.HasPrefix(line, "---"):
 			out = append(out, header.Render(line))
 			continue
+		case strings.HasPrefix(line, "@@"):
+			out = append(out, hunk.Render(line))
 		case strings.HasPrefix(line, "+"):
 			out = append(out, added.Render(line))
 		case strings.HasPrefix(line, "-"):
@@ -422,6 +444,14 @@ func summarizeInput(rawName string, input map[string]any) string {
 		return todoSummaryFromInput(input)
 	case tools.ToolReadFile, tools.ToolWriteFile, tools.ToolEditFile, tools.ToolDeleteFile:
 		return get("path")
+	case tools.ToolMultiEdit:
+		p := get("path")
+		if raw, ok := input["edits"].([]any); ok && len(raw) > 0 {
+			return fmt.Sprintf("%s (%d edits)", p, len(raw))
+		}
+		return p
+	case tools.ToolSubagent:
+		return get("prompt", "task")
 	case tools.ToolSearchFiles, tools.ToolGrep:
 		if p := get("pattern"); p != "" {
 			if dir := get("path"); dir != "" && dir != "." {

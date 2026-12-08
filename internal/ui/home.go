@@ -16,7 +16,7 @@ type homeHit struct {
 func (m *Model) onHome() bool {
 	return len(m.blocks) == 0 && !m.busy && m.overlay == "" &&
 		m.pendingApproval == nil && m.pendingAsk == nil &&
-		!m.connectOpen && !m.keyEditOpen && !m.updateOpen
+		!m.connectOpen && !m.loginOpen && !m.keyEditOpen && !m.updateOpen
 }
 
 func (m *Model) welcome() string {
@@ -88,8 +88,8 @@ func (m *Model) welcome() string {
 
 func (m *Model) homeCard() string {
 	const col = 48
-	newsHead := "New in 1.0"
-	newsBody := "Click the menu with the mouse. A script that keeps running is stopped, and the agent is told what it printed."
+	newsHead := "New in 1.1"
+	newsBody := "Mihani account sign-in, live sidebar (ctrl+b), @file picker, /diff viewer, multi-edit, parallel tools, and subagent research."
 	if m.updateReady() {
 		newsHead = m.updateLatest.Tag + " is available"
 		newsBody = "Click Changelog to read what is new and install it."
@@ -104,18 +104,37 @@ func (m *Model) homeCard() string {
 		right = append(right, lipgloss.NewStyle().Foreground(colDim).Render(line))
 	}
 	right = append(right, "")
-	for _, item := range []struct{ id, label, hint string }{
+	menu := []struct{ id, label, hint string }{
 		{"new", "New session", "ctrl+n"},
 		{"resume", "Resume session", "/resume"},
 		{"changelog", "Changelog", "/update"},
 		{"quit", "Quit", "ctrl+q"},
-	} {
+	}
+	// The Mihani provider needs an account. Put the action first on the home
+	// screen when there is none, so a fresh install is one click from working.
+	if !m.cfg.SignedIn() {
+		menu = append([]struct{ id, label, hint string }{
+			{"login", "Sign in to Mihani", "/login"},
+		}, menu...)
+	}
+	for _, item := range menu {
 		right = append(right, menuRow(item.label, item.hint, col, item.id == m.homeHover))
 	}
 	right = append(right,
 		"",
 		lipgloss.NewStyle().Foreground(colFaint).Render(fitPlain(m.cfg.ProviderLabel()+" · "+m.cfg.CurrentModel, col)),
 	)
+	if !m.cfg.SignedIn() {
+		right = append(right,
+			lipgloss.NewStyle().Foreground(colAmber).Render(fitPlain("Sign in to use the Mihani API (Plus+)", col)))
+	} else if label := m.quotaLabel(); label != "" {
+		acct := ""
+		if a := m.cfg.BuiltinAccount(); a != nil && a.Email != "" {
+			acct = a.Email + " · "
+		}
+		right = append(right,
+			lipgloss.NewStyle().Foreground(colFaint).Render(fitPlain(acct+stripANSI(label)+" this week", col)))
+	}
 	body := lipgloss.JoinHorizontal(lipgloss.Center, logoBlock(), "  ", strings.Join(right, "\n"))
 	return lipgloss.NewStyle().
 		Border(boxBorder()).
@@ -178,6 +197,7 @@ type homeItem struct {
 
 func findHomeItems(card string) []homeItem {
 	specs := []struct{ id, label string }{
+		{"login", "Sign in to Mihani"},
 		{"new", "New session"},
 		{"resume", "Resume session"},
 		{"changelog", "Changelog"},
@@ -230,6 +250,8 @@ func (m *Model) hoverHome(x tea.MouseMsg) {
 
 func (m *Model) activateHome(id string) tea.Cmd {
 	switch id {
+	case "login":
+		return m.command("/login")
 	case "new":
 		return m.command("/new")
 	case "resume":
