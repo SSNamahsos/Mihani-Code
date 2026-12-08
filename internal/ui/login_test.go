@@ -11,25 +11,50 @@ import (
 	"github.com/SSNamahsos/Mihani-Code/internal/mihaniapi"
 )
 
-// /login opens the sign-in modal and keys route to it.
+func init() {
+	// Never spawn a real system browser during unit or e2e tests.
+	openBrowserFn = func(string) error { return nil }
+}
+
+// /login opens the browser sign-in modal targeting iran.ai.mihani-circle.ir
+// and switches to email/password on [e].
 func TestLoginCommandOpensModal(t *testing.T) {
+	var openedURL string
+	oldOpen := openBrowserFn
+	openBrowserFn = func(u string) error { openedURL = u; return nil }
+	t.Cleanup(func() { openBrowserFn = oldOpen })
+
 	m := newTestModel(100, 40)
 	m.cfg = config.Config{CurrentProvider: config.BuiltinPrimary}
 	m.command("/login")
 	if !m.loginOpen {
 		t.Fatal("/login did not open the sign-in modal")
 	}
+	if !strings.HasPrefix(openedURL, config.AISiteBaseURL+"/?cli_callback=") {
+		t.Fatalf("expected browser to open %s, got %q", config.AISiteBaseURL, openedURL)
+	}
 	view := stripANSI(m.loginView())
-	for _, want := range []string{"Sign in to Mihani", "Email", "Password", "Plus"} {
+	for _, want := range []string{"Sign in to Mihani", config.AISiteBaseURL, "Plus"} {
 		if !strings.Contains(view, want) {
-			t.Fatalf("login view missing %q:\n%s", want, view)
+			t.Fatalf("browser login view missing %q:\n%s", want, view)
 		}
 	}
-	// esc closes it and clears the password.
+	// Pressing 'e' switches to email/password fallback.
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'e'}})
+	pwView := stripANSI(m.loginView())
+	for _, want := range []string{"Email", "Password"} {
+		if !strings.Contains(pwView, want) {
+			t.Fatalf("password login view missing %q:\n%s", want, pwView)
+		}
+	}
+	// esc closes it, stops the loopback server, and clears the password.
 	m.loginFields[1] = "hunter2"
 	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	if m.loginOpen {
 		t.Fatal("esc did not close the login modal")
+	}
+	if m.browserAuth != nil {
+		t.Fatal("browserAuth server was not stopped on close")
 	}
 	if m.loginFields[1] != "" {
 		t.Fatal("the password was not cleared on close")
@@ -41,6 +66,8 @@ func TestLoginNeverEchoesPassword(t *testing.T) {
 	m := newTestModel(100, 40)
 	m.cfg = config.Config{CurrentProvider: config.BuiltinPrimary}
 	m.openLogin()
+	defer m.closeLogin()
+	m.switchLoginMode(loginModePassword)
 	m.loginFields[1] = "supersecret"
 	m.loginField = 1
 	m.loginInput.SetValue("supersecret")

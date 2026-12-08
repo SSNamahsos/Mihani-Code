@@ -58,11 +58,12 @@ Mouse capture is on by default, so those rows are clickable. The prompt sits at 
 
 ## Signing in
 
-Mihani Code talks to the Mihani API at `https://iran.mihani-circle.ir/api/v1`, and that API needs your own account.
+Mihani Code signs in via your browser on [iran.ai.mihani-circle.ir](https://iran.ai.mihani-circle.ir) and talks to the Mihani API at `https://iran.mihani-circle.ir/api/v1`.
 
 1. Run `mihani` and type `/login` (or click **Sign in to Mihani** on the home screen).
-2. Enter the email and password of your account on [iran.mihani-circle.ir](https://iran.mihani-circle.ir/ai.html).
-3. The CLI creates an API key for the account, saves it in `~/.mihani/config.json`, and starts using it. The key never leaves the machine except to call the Mihani API, and it is scrubbed from any tool output.
+2. Mihani opens [iran.ai.mihani-circle.ir](https://iran.ai.mihani-circle.ir) in your browser with a local loopback callback so you can sign in with Google or your account.
+3. You can also paste an API key (`mc-...` from [iran.mihani-circle.ir/ai.html](https://iran.mihani-circle.ir/ai.html)) or a browser `mc_session` token directly into the `/login` prompt (or press `e` for email/password fallback).
+4. Once authorized, Mihani stores your key locally in `~/.mihani/config.json`, loads your account's live model catalogue, and displays your active plan and weekly usage in the status bar. The key never leaves the machine except to call the Mihani API, and it is scrubbed from any tool output.
 
 **Plans.** Plus, Pro and Ultra include API access. A free account gets a clear message telling you that, with the upgrade link — it is not a broken login.
 

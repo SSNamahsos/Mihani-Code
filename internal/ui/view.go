@@ -402,15 +402,22 @@ func (m *Model) spendLabel() string {
 		if !m.cfg.SignedIn() {
 			return lipgloss.NewStyle().Foreground(colAmber).Render("not signed in · /login")
 		}
+		plan := m.planName
+		if plan == "" {
+			if a := m.cfg.BuiltinAccount(); a != nil && a.Plan != "" {
+				plan = planLabel(a.Plan)
+			}
+		}
 		if label := m.quotaLabel(); label != "" {
+			if plan != "" {
+				return lipgloss.NewStyle().Foreground(colDim).Render(plan) + " · " + label
+			}
 			return label
 		}
-		if plan := m.planName; plan != "" {
-			return lipgloss.NewStyle().Foreground(colDim).Render(strings.ToLower(plan))
+		if plan != "" {
+			return lipgloss.NewStyle().Foreground(colDim).Render(plan + " plan")
 		}
-		// A key carried over from an older release has no account attached, so
-		// there is no plan or quota to show — say it is signed in, not "free".
-		return lipgloss.NewStyle().Foreground(colDim).Render("signed in · /login for usage")
+		return lipgloss.NewStyle().Foreground(colDim).Render("API key active · /login for usage")
 	}
 	if m.spend <= 0 {
 		return ""

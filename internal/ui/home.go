@@ -5,6 +5,8 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+
+	"github.com/SSNamahsos/Mihani-Code/internal/config"
 )
 
 type homeHit struct {
@@ -126,14 +128,24 @@ func (m *Model) homeCard() string {
 	)
 	if !m.cfg.SignedIn() {
 		right = append(right,
-			lipgloss.NewStyle().Foreground(colAmber).Render(fitPlain("Sign in to use the Mihani API (Plus+)", col)))
-	} else if label := m.quotaLabel(); label != "" {
-		acct := ""
-		if a := m.cfg.BuiltinAccount(); a != nil && a.Email != "" {
-			acct = a.Email + " · "
+			lipgloss.NewStyle().Foreground(colAmber).Render(fitPlain("Sign in via browser ("+config.AISiteBaseURL+")", col)))
+	} else {
+		var parts []string
+		if a := m.cfg.BuiltinAccount(); a != nil {
+			if a.Email != "" {
+				parts = append(parts, a.Email)
+			}
+			if a.Plan != "" {
+				parts = append(parts, planLabel(a.Plan))
+			}
 		}
-		right = append(right,
-			lipgloss.NewStyle().Foreground(colFaint).Render(fitPlain(acct+stripANSI(label)+" this week", col)))
+		if label := m.quotaLabel(); label != "" {
+			parts = append(parts, stripANSI(label))
+		}
+		if len(parts) > 0 {
+			right = append(right,
+				lipgloss.NewStyle().Foreground(colFaint).Render(fitPlain(strings.Join(parts, " · "), col)))
+		}
 	}
 	body := lipgloss.JoinHorizontal(lipgloss.Center, logoBlock(), "  ", strings.Join(right, "\n"))
 	return lipgloss.NewStyle().
