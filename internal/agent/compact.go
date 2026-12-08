@@ -149,7 +149,18 @@ func renderTranscriptForSummary(msgs []map[string]any, maxChars int) string {
 		case string:
 			text = c
 		default:
-			if raw, err := json.Marshal(c); err == nil {
+			if t, imgCount, isToolRes := ExtractUserParts(c); !isToolRes && (imgCount > 0 || t != "") {
+				if imgCount > 0 {
+					prefix := fmt.Sprintf("[%d attached image(s)]", imgCount)
+					if t != "" {
+						text = prefix + " " + t
+					} else {
+						text = prefix
+					}
+				} else {
+					text = t
+				}
+			} else if raw, err := json.Marshal(c); err == nil {
 				text = string(raw)
 			}
 		}

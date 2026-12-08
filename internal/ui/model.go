@@ -129,7 +129,8 @@ var commands = []commandItem{
 	{name: "/compact", description: "Compact the conversation history now"},
 	{name: "/todos", description: "Show the current todo list"},
 	{name: "/rtl", description: "Cycle RTL display mode (bidi / shaped / off)"},
-	{name: "/paste", description: "Insert clipboard text into the composer without sending"},
+	{name: "/image", description: "Attach an image file or clipboard screenshot (/image <path|clear>)"},
+	{name: "/paste", description: "Insert clipboard image or text into the composer without sending"},
 	{name: "/mouse", description: "Toggle mouse capture (on = click menus and the home screen)"},
 	{name: "/settings", description: "Open Mihani settings"},
 	{name: "/update", description: "Check for a newer Mihani Code and install it"},
@@ -210,6 +211,10 @@ type Model struct {
 	// Full-screen scrollable /diff viewer.
 	diffOpen bool
 	diffVp   viewport.Model
+
+	// Pending image attachments queued for the next prompt.
+	pendingImages   []agent.ImageAttachment
+	pendingImageSeq int
 
 	// Live fuzzy @file autocomplete picker state.
 	atFiles        []string
@@ -449,10 +454,32 @@ func (m *Model) replayUser(msg map[string]any) {
 			m.blocks = append(m.blocks, &block{kind: blockUser, content: c})
 		}
 	case []map[string]any:
-		m.replayAnthropicToolResults(c)
+		text, imgCount, isToolRes := agent.ExtractUserParts(c)
+		if isToolRes {
+			m.replayAnthropicToolResults(c)
+			return
+		}
+		m.replayMultimodalUser(text, imgCount)
 	case []any:
-		m.replayAnthropicToolResults(mapsOf(c))
+		maps := mapsOf(c)
+		text, imgCount, isToolRes := agent.ExtractUserParts(maps)
+		if isToolRes {
+			m.replayAnthropicToolResults(maps)
+			return
+		}
+		m.replayMultimodalUser(text, imgCount)
 	}
+}
+
+func (m *Model) replayMultimodalUser(text string, imgCount int) {
+	if strings.TrimSpace(text) == "" && imgCount == 0 {
+		return
+	}
+	var atts []string
+	for i := 0; i < imgCount; i++ {
+		atts = append(atts, fmt.Sprintf("image-%d", i+1))
+	}
+	m.blocks = append(m.blocks, &block{kind: blockUser, content: text, attachments: atts})
 }
 
 func mapsOf(items []any) []map[string]any {
@@ -667,7 +694,7 @@ func (m *Model) Init() tea.Cmd {
 	// independent background requests so startup stays instant.
 	cmds := []tea.Cmd{m.checkUpdateCmd(), m.refreshUsageCmd()}
 	if m.cfg.SignedIn() {
-		cmds = append(cmds, m.refreshProvidersCmd([]string{config.BuiltinPrimary}))
+		cmds = append(cmds, m.refreshProvidersSilentCmd([]string{config.BuiltinPrimary}))
 	}
 	return tea.Batch(cmds...)
 }
@@ -938,6 +965,10 @@ func (m *Model) handleKey(x tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 		if pasted == "" {
 			return m, nil, true
 		}
+		if imgPath, ok := parseImageFilePath(pasted, m.root); ok {
+			m.attachImagePath(imgPath)
+			return m, tick(), true
+		}
 		m.input.InsertString(pasted)
 		m.resizeComposer()
 		if lines := strings.Count(pasted, "\n") + 1; lines > 1 {
@@ -1104,6 +1135,11 @@ func (m *Model) handleKey(x tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 			m.commandIndex = 0
 		} else if m.input.Value() != "" {
 			m.input.Reset()
+		} else if len(m.pendingImages) > 0 {
+			m.pendingImages = nil
+			m.relayout()
+			m.notify("cleared attached images")
+			return m, tick(), true
 		}
 		return m, nil, true
 
@@ -1193,6 +1229,20 @@ func (m *Model) handleKey(x tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 		m.toggleExpandTools()
 		return m, tick(), true
 
+	case key == "ctrl+v", key == "alt+v":
+		m.handleSmartPaste(false)
+		return m, tick(), true
+
+	case key == "backspace":
+		if m.input.Value() == "" && len(m.pendingImages) > 0 {
+			removed := m.pendingImages[len(m.pendingImages)-1]
+			m.pendingImages = m.pendingImages[:len(m.pendingImages)-1]
+			m.relayout()
+			m.notify("removed " + removed.Name)
+			return m, tick(), true
+		}
+		return m, nil, false
+
 	case key == "ctrl+up":
 		m.historyPrev()
 		return m, nil, true
@@ -1280,7 +1330,7 @@ func (m *Model) handleKey(x tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 
 	case key == "enter":
 		value := strings.TrimSpace(m.input.Value())
-		if value == "" {
+		if value == "" && len(m.pendingImages) == 0 {
 			return m, nil, true
 		}
 		// Raw (non-bracketed) paste guard: a fast burst of pasted runes that
@@ -1921,7 +1971,7 @@ func expandMentions(prompt, root string) string {
 	total := 0
 	return mentionRe.ReplaceAllStringFunc(prompt, func(match string) string {
 		path := strings.TrimPrefix(match, "@")
-		if total >= totalCap {
+		if total >= totalCap || agent.IsImagePath(path) {
 			return match
 		}
 		var full string
@@ -1993,15 +2043,36 @@ func (m *Model) startTurn(prompt string) tea.Cmd {
 		m.refreshView()
 		return nil
 	}
+	// If the user typed or pasted a bare local image path and hit Enter,
+	// attach it automatically so drag-drop works even without bracketed paste.
+	if imgPath, ok := parseImageFilePath(prompt, m.root); ok {
+		m.attachImagePath(imgPath)
+		return tick()
+	}
+	images, imgWarnings := extractImageMentions(prompt, m.root, m.pendingImages)
+	m.pendingImages = nil
+	for _, w := range imgWarnings {
+		m.notify(w)
+	}
+	if strings.TrimSpace(prompt) == "" && len(images) > 0 {
+		prompt = "Analyze the attached image(s)."
+	}
+	if strings.TrimSpace(prompt) == "" && len(images) == 0 {
+		return nil
+	}
+	attLabels := make([]string, 0, len(images))
+	for _, img := range images {
+		attLabels = append(attLabels, img.DisplayLabel())
+	}
 	m.recordPrompt(prompt)
 	m.closeActiveAssistant()
-	m.blocks = append(m.blocks, &block{kind: blockUser, content: prompt})
+	m.blocks = append(m.blocks, &block{kind: blockUser, content: prompt, attachments: attLabels})
 	m.stickBottom = true
 	m.busy = true
 	m.approveAll = false
 	m.status = "working"
 	m.activity = "thinking"
-	m.refreshView()
+	m.relayout()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	m.cancel = cancel
@@ -2024,7 +2095,7 @@ func (m *Model) startTurn(prompt string) tea.Cmd {
 		}
 	}
 	return tea.Sequence(tick(), safeCmd(func() tea.Msg {
-		return resultMsg{m.runTurn(ctx, expanded, modeName, approve, emit)}
+		return resultMsg{m.runTurnWithImages(ctx, expanded, modeName, images, approve, emit)}
 	}))
 }
 
@@ -2106,6 +2177,10 @@ var turnBackoffs = []time.Duration{5 * time.Second, 10 * time.Second, 15 * time.
 // request) and user interrupts return immediately; the final failure
 // surfaces as a red error block in finishTurn.
 func (m *Model) runTurn(ctx context.Context, prompt, modeName string, approve func(string, map[string]any) bool, emit func(agent.Event)) error {
+	return m.runTurnWithImages(ctx, prompt, modeName, nil, approve, emit)
+}
+
+func (m *Model) runTurnWithImages(ctx context.Context, prompt, modeName string, images []agent.ImageAttachment, approve func(string, map[string]any) bool, emit func(agent.Event)) error {
 	a := m.agent
 	before := len(a.History())
 	var lastErr error
@@ -2132,7 +2207,7 @@ func (m *Model) runTurn(ctx context.Context, prompt, modeName string, approve fu
 			// prompt is not sent twice.
 			a.TrimHistory(before)
 		}
-		lastErr = a.Send(ctx, prompt, modeName, approve, emit)
+		lastErr = a.SendWithImages(ctx, prompt, modeName, images, approve, emit)
 		if lastErr == nil {
 			m.reconnectFailures = 0
 			return nil

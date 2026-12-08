@@ -16,11 +16,27 @@ import (
 
 // RunPrint executes one prompt headlessly: assistant text streams to stdout,
 // progress goes to stderr, and the process exits when the turn completes.
-func RunPrint(cfg config.Config, prompt string) error {
+func RunPrint(cfg config.Config, prompt string, imagePaths ...string) error {
 	root, err := os.Getwd()
 	if err != nil {
 		return err
 	}
+	var images []agent.ImageAttachment
+	for _, p := range imagePaths {
+		if strings.TrimSpace(p) == "" {
+			continue
+		}
+		att, err := agent.LoadImageFile(p, root)
+		if err != nil {
+			return err
+		}
+		images = append(images, att)
+	}
+	images, warnings := extractImageMentions(prompt, root, images)
+	for _, w := range warnings {
+		fmt.Fprintf(os.Stderr, "· warning: %s\n", w)
+	}
+	expanded := expandMentions(prompt, root)
 	// The Mihani provider runs on the signed-in account's API key; there is no
 	// shared embedded key or local budget any more. Say so clearly in headless
 	// mode instead of failing later with an opaque 401.
@@ -55,7 +71,7 @@ func RunPrint(cfg config.Config, prompt string) error {
 			}
 			a.TrimHistory(before)
 		}
-		lastErr = a.Send(ctx, prompt, "build",
+		lastErr = a.SendWithImages(ctx, expanded, "build", images,
 			func(name string, input map[string]any) bool {
 				if cfg.MihaniMode || cfg.AutoConfirm {
 					return true

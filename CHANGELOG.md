@@ -2,6 +2,19 @@
 
 All notable changes to Mihani Code are documented here.
 
+## v1.2.0
+
+### Added
+- **Multimodal image prompts (PNG, JPEG, WebP, GIF).** Attach screenshots, mockups, or error images directly in the terminal and send them to vision-capable models (both OpenAI-compatible `image_url` and Anthropic base64 image blocks):
+  - **Clipboard paste (`Ctrl+V` / `Alt+V` / `/paste`):** pastes clipboard screenshots (or copied image files) directly as attachments, falling back to normal text paste when no image is in the clipboard.
+  - **Drag & drop:** dragging an image file onto the terminal attaches it cleanly instead of cluttering the composer with a raw path.
+  - **`@image.png` mentions & `/image <path|clear>`:** reference workspace images with `@` (without binary text inlining) or attach/clear images with `/image`, plus `-image <path>` support in headless `-p` mode.
+  - **Attachment strip & transcript badges:** pending images appear in a compact strip above the composer (`Backspace` removes last, `Esc` clears) and display as `📎` badges on sent messages and resumed sessions, with bounded token estimates so images never distort the context meter.
+
+### Fixed
+- **Welcome screen stays intact on startup.** Background model-list discovery on startup now runs silently instead of appending a `model refresh` transcript block that immediately dismissed the welcome card.
+- **Right sidebar stays hidden until chat begins.** The collapsible session sidebar (`Ctrl+B`) now waits until an actual conversation starts (first user/assistant message) instead of appearing on startup or after non-chat info commands.
+
 ## v1.1.3
 
 ### Fixed

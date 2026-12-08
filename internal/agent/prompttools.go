@@ -245,7 +245,7 @@ func stripTags(text string) string {
 
 // sendPromptBased runs the full ReAct-style loop over a plain-chat endpoint:
 // request → parse tool calls from text → execute locally → feed results back.
-func (a *Agent) sendPromptBased(ctx context.Context, p config.Provider, prompt, mode string, approve func(string, map[string]any) bool, emit func(Event)) error {
+func (a *Agent) sendPromptBased(ctx context.Context, p config.Provider, prompt, mode string, images []ImageAttachment, approve func(string, map[string]any) bool, emit func(Event)) error {
 	system := SystemPrompt(mode, a.Root) + "\n\n" + promptToolProtocol + "\n\nAvailable tools:\n" + a.toolCatalog()
 	// One system entry, replaced in place like the native-tools path: appending
 	// a fresh copy per Send grew the context by a whole tool catalog on every
@@ -255,7 +255,7 @@ func (a *Agent) sendPromptBased(ctx context.Context, p config.Provider, prompt, 
 	} else {
 		a.history[0] = map[string]any{"role": "system", "content": system}
 	}
-	a.history = append(a.history, map[string]any{"role": "user", "content": prompt})
+	a.history = append(a.history, BuildUserMessage(prompt, images, "openai"))
 	parseFailures := 0
 	for iteration := 1; iteration <= a.iterations(); iteration++ {
 		emit(Event{Kind: "activity", Text: "thinking", Iteration: iteration})

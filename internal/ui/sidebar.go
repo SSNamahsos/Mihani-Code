@@ -19,9 +19,24 @@ const (
 	sidebarHardMinWidth = 88
 )
 
+// hasChat reports whether the session has started an actual conversation
+// (at least one user or assistant message, or a turn currently running).
+func (m *Model) hasChat() bool {
+	if m.busy {
+		return true
+	}
+	for _, b := range m.blocks {
+		if b.kind == blockUser || b.kind == blockAssistant {
+			return true
+		}
+	}
+	return false
+}
+
 // showSidebar reports whether the collapsible right sidebar is visible.
-// It stays hidden on the home card (keeping the welcome screen clean) and
-// auto-opens in active sessions on wide terminals unless toggled off via Ctrl+B.
+// It stays hidden on the home card and before the user starts chatting,
+// auto-opening on wide terminals once a conversation begins unless toggled
+// off via Ctrl+B.
 func (m *Model) showSidebar() bool {
 	if m.width < sidebarHardMinWidth || m.onHome() {
 		return false
@@ -29,7 +44,7 @@ func (m *Model) showSidebar() bool {
 	if m.sidebarUserToggled {
 		return m.sidebarOpen
 	}
-	return m.width >= sidebarAutoMinWidth
+	return m.hasChat() && m.width >= sidebarAutoMinWidth
 }
 
 func (m *Model) toggleSidebar() {

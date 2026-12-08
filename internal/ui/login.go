@@ -529,7 +529,7 @@ func (m *Model) finishLogin(x loginDoneMsg) tea.Cmd {
 		cmds = append(cmds, cmd)
 	}
 	if len(x.models) == 0 {
-		cmds = append(cmds, m.refreshProvidersCmd([]string{config.BuiltinPrimary}))
+		cmds = append(cmds, m.refreshProvidersSilentCmd([]string{config.BuiltinPrimary}))
 	}
 	if len(cmds) == 0 {
 		return nil

@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/atotto/clipboard"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
@@ -563,7 +562,8 @@ func (m *Model) command(s string) tea.Cmd {
 		}
 		keys := "enter send · ctrl+j newline · tab cycle modes · shift+tab Mihani Mode (no prompts) · esc (twice) stop request\n" +
 			"ctrl+b toggle sidebar · ctrl+o expand/collapse tool output · ctrl+n new session · ctrl+q quit\n" +
-			"ctrl+r cycle reasoning effort · ctrl+up/ctrl+down prompt history · @file fuzzy file picker\n" +
+			"ctrl+r cycle reasoning effort · ctrl+up/ctrl+down prompt history · @file / @image.png fuzzy picker\n" +
+			"ctrl+v paste text or clipboard image · drag-drop image path · /image <path|clear> manage images\n" +
 			"!command run a shell command · #note save project memory to .mihani.md · /diff inspect workspace diff\n" +
 			"pasting a multiline block keeps it in the composer as one message (enter sends it whole)\n" +
 			"↑↓/pgup/pgdn scroll · drag to select text, release copies it\n" +
@@ -893,26 +893,35 @@ func (m *Model) command(s string) tea.Cmd {
 		}
 		m.relayout()
 
+	case "/image":
+		arg := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(s), fields[0]))
+		switch strings.ToLower(arg) {
+		case "":
+			if ok, err := m.attachClipboardImage(); ok {
+				return tick()
+			} else if err != nil {
+				m.notify("no image in clipboard — use /image <path>, @file.png, drag-drop, or ctrl+v")
+			}
+			return tick()
+		case "clear", "rm", "reset":
+			if len(m.pendingImages) == 0 {
+				m.notify("no images attached")
+				return tick()
+			}
+			m.pendingImages = nil
+			m.relayout()
+			m.notify("cleared attached images")
+			return tick()
+		default:
+			m.attachImagePath(arg)
+			return tick()
+		}
+
 	case "/paste":
-		// Insert the clipboard into the composer without sending. This is
-		// the reliable path for large prompts on terminals without
-		// bracketed paste (the classic Windows console types a paste in as
-		// real keystrokes, so even a guarded raw paste can shed its first
-		// short line as a premature send).
-		text, err := clipboard.ReadAll()
-		if err != nil {
-			m.appendBlock(&block{kind: blockError, content: "clipboard: " + err.Error()})
-			return nil
-		}
-		if strings.TrimSpace(text) == "" {
-			m.notify("clipboard is empty")
-			return nil
-		}
-		m.input.InsertString(strings.TrimRight(text, "\r\n"))
-		m.resizeComposer()
-		if lines := strings.Count(text, "\n") + 1; lines > 1 {
-			m.notify(fmt.Sprintf("pasted %d lines — enter sends the whole thing", lines))
-		}
+		// Insert a clipboard image (if present) or clipboard text into the
+		// composer without sending.
+		m.handleSmartPaste(true)
+		return tick()
 
 	case "/mouse":
 		next := !m.cfg.MouseEnabled()
