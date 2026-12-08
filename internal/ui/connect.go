@@ -219,11 +219,22 @@ type refreshResult struct {
 
 type refreshMsg struct {
 	results map[string]refreshResult
+	silent  bool
 }
 
-// refreshProvidersCmd re-discovers models for user-added providers in the
-// background and reports back over refreshMsg.
+// refreshProvidersCmd re-discovers models for providers in the background and
+// reports back over refreshMsg.
 func (m *Model) refreshProvidersCmd(targets []string) tea.Cmd {
+	return m.refreshProviders(targets, false)
+}
+
+// refreshProvidersSilentCmd re-discovers models in the background without
+// appending a transcript block (used on startup so the welcome card stays intact).
+func (m *Model) refreshProvidersSilentCmd(targets []string) tea.Cmd {
+	return m.refreshProviders(targets, true)
+}
+
+func (m *Model) refreshProviders(targets []string, silent bool) tea.Cmd {
 	// Snapshot everything the goroutine needs: reading m.cfg (a map) from the
 	// background goroutine races with UI mutations and crashes the process.
 	type target struct {
@@ -245,7 +256,7 @@ func (m *Model) refreshProvidersCmd(targets []string) tea.Cmd {
 			}
 			results[t.name] = refreshResult{models: models}
 		}
-		return refreshMsg{results: results}
+		return refreshMsg{results: results, silent: silent}
 	})
 }
 
@@ -257,6 +268,7 @@ func (m *Model) finishRefresh(x refreshMsg) tea.Cmd {
 	}
 	sort.Strings(names)
 	lines := []string{}
+	updated := false
 	for _, name := range names {
 		res := x.results[name]
 		if res.err != "" {
@@ -266,6 +278,7 @@ func (m *Model) finishRefresh(x refreshMsg) tea.Cmd {
 		p := m.cfg.Providers[name]
 		p.Models = res.models
 		m.cfg.Providers[name] = p
+		updated = true
 		switch {
 		case len(res.models) == 0:
 			lines = append(lines, name+": endpoint listed no models")
@@ -276,6 +289,13 @@ func (m *Model) finishRefresh(x refreshMsg) tea.Cmd {
 			m.cfg.CurrentModel = res.models[0]
 			lines = append(lines, "active model reset to "+res.models[0])
 		}
+	}
+	if x.silent {
+		if updated {
+			_ = m.cfg.Save()
+			m.syncAgentCfg()
+		}
+		return nil
 	}
 	if err := m.cfg.Save(); err != nil {
 		m.appendBlock(&block{kind: blockError, content: "refreshed but could not save config: " + err.Error()})

@@ -14,7 +14,15 @@ import (
 )
 
 // version is overridden at build time with -ldflags "-X main.version=..."
-var version = "v1.1.3"
+var version = "v1.2.0"
+
+type multiFlag []string
+
+func (m *multiFlag) String() string { return strings.Join(*m, ",") }
+func (m *multiFlag) Set(v string) error {
+	*m = append(*m, v)
+	return nil
+}
 
 func main() {
 	var (
@@ -26,6 +34,8 @@ func main() {
 		yes          = flag.Bool("y", false, "auto-approve tool use (print mode only)")
 		showVer      = flag.Bool("version", false, "print version and exit")
 	)
+	var imageFlags multiFlag
+	flag.Var(&imageFlags, "image", "attach an image file in -p mode (may be repeated)")
 	flag.Usage = func() {
 		out := flag.CommandLine.Output()
 		fmt.Fprintf(out, "mihani — terminal coding agent\n\nUsage:\n  mihani [flags] [initial prompt]\n\nFlags:\n")
@@ -72,10 +82,10 @@ func main() {
 
 	switch {
 	case *printMode:
-		if prompt == "" {
-			fail(errors.New("-p requires a prompt, e.g. mihani -p \"summarize this repo\""))
+		if prompt == "" && len(imageFlags) == 0 {
+			fail(errors.New("-p requires a prompt or -image, e.g. mihani -p \"summarize this repo\""))
 		}
-		if err := ui.RunPrint(cfg, prompt); err != nil {
+		if err := ui.RunPrint(cfg, prompt, imageFlags...); err != nil {
 			fail(err)
 		}
 	case *continueFlag && *resumeID != "":

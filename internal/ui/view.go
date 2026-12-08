@@ -23,7 +23,7 @@ func (m *Model) relayout() {
 		sideW = sidebarWidth
 	}
 	m.view.Width = maxInt(20, m.width-3-sideW)
-	m.view.Height = maxInt(3, m.height-1-m.composerHeight()-1-m.paletteHeight()-m.atPickerHeight())
+	m.view.Height = maxInt(3, m.height-1-m.composerHeight()-1-m.paletteHeight()-m.atPickerHeight()-m.attachmentStripHeight())
 	if m.updateOpen {
 		w := m.updateBoxWidth() - 6
 		if w < 20 {
@@ -147,6 +147,10 @@ func (m *Model) viewInner() string {
 		b.WriteString("\n")
 	} else if m.showAtPicker() {
 		b.WriteString(m.atPickerView())
+		b.WriteString("\n")
+	}
+	if strip := m.attachmentStripView(); strip != "" {
+		b.WriteString(strip)
 		b.WriteString("\n")
 	}
 	b.WriteString(m.composerBox())
@@ -369,7 +373,7 @@ func (m *Model) statusRow() string {
 			return strings.Repeat(" ", maxInt(1, m.width-lipgloss.Width(rightID))) + rightID
 		}
 		left = lipgloss.NewStyle().Foreground(colFaint).
-			Render("ctrl+b sidebar · ctrl+o expand · @ files · esc stop")
+			Render("ctrl+b sidebar · ctrl+v paste/img · @ files · esc stop")
 	}
 	window := m.cfg.ContextWindow
 	if window <= 0 {

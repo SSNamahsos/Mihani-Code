@@ -99,7 +99,13 @@ func (a *Agent) iterations() int {
 }
 
 // Send runs one full agent turn. mode is one of build, plan, research, ask.
-func (a *Agent) Send(ctx context.Context, prompt, mode string, approve func(string, map[string]any) bool, emit func(Event)) (err error) {
+func (a *Agent) Send(ctx context.Context, prompt, mode string, approve func(string, map[string]any) bool, emit func(Event)) error {
+	return a.SendWithImages(ctx, prompt, mode, nil, approve, emit)
+}
+
+// SendWithImages runs one full agent turn, optionally attaching one or more
+// validated images to the user's message.
+func (a *Agent) SendWithImages(ctx context.Context, prompt, mode string, images []ImageAttachment, approve func(string, map[string]any) bool, emit func(Event)) (err error) {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -123,22 +129,22 @@ func (a *Agent) Send(ctx context.Context, prompt, mode string, approve func(stri
 	}
 	p := a.Cfg.Providers[a.Cfg.CurrentProvider]
 	if !p.UseNativeTools() {
-		return a.sendPromptBased(ctx, p, prompt, mode, approve, emit)
+		return a.sendPromptBased(ctx, p, prompt, mode, images, approve, emit)
 	}
 	if p.Type == "anthropic" {
-		return a.sendAnthropic(ctx, p, prompt, mode, approve, emit)
+		return a.sendAnthropic(ctx, p, prompt, mode, images, approve, emit)
 	}
-	return a.sendOpenAI(ctx, p, prompt, mode, approve, emit)
+	return a.sendOpenAI(ctx, p, prompt, mode, images, approve, emit)
 }
 
-func (a *Agent) sendOpenAI(ctx context.Context, p config.Provider, prompt, mode string, approve func(string, map[string]any) bool, emit func(Event)) error {
+func (a *Agent) sendOpenAI(ctx context.Context, p config.Provider, prompt, mode string, images []ImageAttachment, approve func(string, map[string]any) bool, emit func(Event)) error {
 	system := map[string]any{"role": "system", "content": SystemPrompt(mode, a.Root)}
 	if len(a.history) == 0 || a.history[0]["role"] != "system" {
 		a.history = append([]map[string]any{system}, a.history...)
 	} else {
 		a.history[0] = system
 	}
-	a.history = append(a.history, map[string]any{"role": "user", "content": prompt})
+	a.history = append(a.history, BuildUserMessage(prompt, images, "openai"))
 	for iteration := 1; iteration <= a.iterations(); iteration++ {
 		emit(Event{Kind: "activity", Text: "thinking", Iteration: iteration})
 		a.compactHistory()
@@ -686,11 +692,11 @@ func jsonSuffix(s string) (string, bool) {
 
 type toolCallState struct{ ID, Name, Arguments string }
 
-func (a *Agent) sendAnthropic(ctx context.Context, p config.Provider, prompt, mode string, approve func(string, map[string]any) bool, emit func(Event)) error {
+func (a *Agent) sendAnthropic(ctx context.Context, p config.Provider, prompt, mode string, images []ImageAttachment, approve func(string, map[string]any) bool, emit func(Event)) error {
 	if len(a.history) == 0 {
 		a.history = []map[string]any{}
 	}
-	a.history = append(a.history, map[string]any{"role": "user", "content": prompt})
+	a.history = append(a.history, BuildUserMessage(prompt, images, "anthropic"))
 	for iteration := 1; iteration <= a.iterations(); iteration++ {
 		emit(Event{Kind: "activity", Text: "thinking", Iteration: iteration})
 		a.compactHistory()
@@ -1142,14 +1148,32 @@ func contentSize(v any) int {
 	case []map[string]any:
 		n := 0
 		for _, item := range c {
-			n += contentSize(item["content"])
+			switch fmt.Sprint(item["type"]) {
+			case "image", "image_url":
+				n += imageCharEstimate
+			case "text":
+				if t, ok := item["text"].(string); ok {
+					n += len(t)
+				}
+			default:
+				n += contentSize(item["content"])
+			}
 		}
 		return n
 	case []any:
 		n := 0
 		for _, item := range c {
 			if m, ok := item.(map[string]any); ok {
-				n += contentSize(m["content"])
+				switch fmt.Sprint(m["type"]) {
+				case "image", "image_url":
+					n += imageCharEstimate
+				case "text":
+					if t, ok := m["text"].(string); ok {
+						n += len(t)
+					}
+				default:
+					n += contentSize(m["content"])
+				}
 			}
 		}
 		return n
@@ -1170,10 +1194,17 @@ func (a *Agent) historyTokens() int {
 	}
 	n := 0
 	for _, m := range a.history {
-		n += estimateTokens(serialized(m))
+		n += estimateMessageTokens(m)
 	}
 	n += a.schemaTokens()
 	return n
+}
+
+func estimateMessageTokens(m map[string]any) int {
+	if text, imgCount, isToolRes := ExtractUserParts(m["content"]); !isToolRes && imgCount > 0 {
+		return estimateTokens(text) + imgCount*imageTokenEstimate + 16
+	}
+	return estimateTokens(serialized(m))
 }
 
 // schemaTokens counts the context shipped alongside the history rather than

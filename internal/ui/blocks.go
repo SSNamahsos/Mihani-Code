@@ -33,15 +33,16 @@ const (
 )
 
 type block struct {
-	kind      blockKind
-	label     string // tool name
-	detail    string // argument summary
-	content   string // body text (user prompt, assistant reply, diff preview)
-	status    string
-	finalized bool
-	focused   bool // user message under the keyboard action cursor
-	width     int  // zero means the cached render is stale
-	rendered  string
+	kind        blockKind
+	label       string   // tool name
+	detail      string   // argument summary
+	content     string   // body text (user prompt, assistant reply, diff preview)
+	attachments []string // image attachment labels shown on user blocks
+	status      string
+	finalized   bool
+	focused     bool // user message under the keyboard action cursor
+	width       int  // zero means the cached render is stale
+	rendered    string
 }
 
 func (b *block) invalidate() { b.width = 0 }
@@ -136,6 +137,14 @@ func (b *block) renderUser(w int) string {
 	lines := strings.Split(body, "\n")
 	header := lipgloss.NewStyle().Bold(true).Foreground(colAccent).Render("❯ you")
 	var inner strings.Builder
+	if len(b.attachments) > 0 {
+		badgeStyle := lipgloss.NewStyle().Foreground(colCyan)
+		chips := make([]string, 0, len(b.attachments))
+		for _, a := range b.attachments {
+			chips = append(chips, badgeStyle.Render("📎 "+a))
+		}
+		inner.WriteString(strings.Join(chips, "  ") + "\n")
+	}
 	inner.WriteString(lipgloss.NewStyle().Foreground(colBright).Render(strings.TrimRight(lines[0], " ")))
 	for _, line := range lines[1:] {
 		inner.WriteString("\n" + lipgloss.NewStyle().Foreground(colBright).Render(strings.TrimRight(line, " ")))
