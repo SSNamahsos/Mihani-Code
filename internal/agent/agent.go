@@ -12,9 +12,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -43,7 +45,8 @@ type Event struct {
 	Iteration  int
 	Done       bool
 	Approval   chan bool
-	Answer     chan string // Mihani_Ask_User: UI delivers the user's answer over this channel
+	Answer     chan string       // Mihani_Ask_User: UI delivers the user's answer over this channel
+	Change     *tools.FileChange // populated on successful file write/edit/multi-edit/delete
 }
 
 type Agent struct {
@@ -60,6 +63,9 @@ type Agent struct {
 	lengthNudges  int    // per-turn continuation nudges after a "length" finish
 	proseNudges   int    // per-turn nudges when the model dumps file content as text
 	botchedNudges int    // per-turn nudges when a tool call was botched (unparseable)
+	argsNudges    int    // per-turn nudges when tool arguments were not valid JSON
+	subagentDepth int    // nesting depth (0 = main agent, >=1 = subagent)
+	watch         *idleWatch
 }
 
 func (a *Agent) Reset()                           { a.history = nil; a.tokens = 0 }
@@ -93,15 +99,25 @@ func (a *Agent) iterations() int {
 }
 
 // Send runs one full agent turn. mode is one of build, plan, research, ask.
-func (a *Agent) Send(ctx context.Context, prompt, mode string, approve func(string, map[string]any) bool, emit func(Event)) error {
+func (a *Agent) Send(ctx context.Context, prompt, mode string, approve func(string, map[string]any) bool, emit func(Event)) (err error) {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	// A panic anywhere in a turn used to unwind through the tool goroutine and
+	// kill the whole TUI (bubbletea restores the terminal and exits), which is
+	// the "the CLI crashes" report. Convert it into a normal turn error so the
+	// session survives and the user sees a readable message.
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("internal error while running the turn: %v", r)
+		}
+	}()
 	pricing.SetOverrides(a.Cfg.Pricing)
 	a.mode = strings.ToLower(mode)
 	a.lengthNudges = 0  // continuation budget is per turn
 	a.proseNudges = 0   // prose-dump nudge budget is per turn
 	a.botchedNudges = 0 // botched-tool-call nudge budget is per turn
+	a.argsNudges = 0    // malformed-arguments nudge budget is per turn
 	if err := a.ensureMCP(ctx, emit); err != nil {
 		emit(Event{Kind: "activity", Text: "MCP unavailable: " + err.Error()})
 	}
@@ -126,7 +142,7 @@ func (a *Agent) sendOpenAI(ctx context.Context, p config.Provider, prompt, mode 
 	for iteration := 1; iteration <= a.iterations(); iteration++ {
 		emit(Event{Kind: "activity", Text: "thinking", Iteration: iteration})
 		a.compactHistory()
-		assistant, calls, apiIn, apiOut, responseChars, err := a.openAIRequest(ctx, p, true, emit)
+		assistant, calls, apiIn, apiOut, responseChars, parseIssues, err := a.openAIRequestFull(ctx, p, true, emit)
 		if err != nil {
 			// The response hit the max output token limit: the model was cut
 			// off (often mid tool call, leaving unparseable arguments that
@@ -144,6 +160,33 @@ func (a *Agent) sendOpenAI(ctx context.Context, p config.Provider, prompt, mode 
 		}
 		a.trackUsage(apiIn, apiOut, responseChars, emit)
 		a.history = append(a.history, assistant)
+		if len(calls) == 0 && len(parseIssues) > 0 {
+			// The model tried to call a tool but its arguments never became
+			// valid JSON, and no other call survived. Ask for a resend instead
+			// of ending the turn (or retrying the identical request). One
+			// bounded repair budget covers both shapes — cut off at the output
+			// limit, or malformed JSON — so it can never ping-pong forever.
+			if a.argsNudges < 3 {
+				a.argsNudges++
+				if a.lastFinish == "length" {
+					a.lengthNudges++
+					a.history = append(a.history, map[string]any{"role": "user", "content": "Your previous reply was cut off at the maximum output token limit, so its tool call never completed. " +
+						"Continue the task from where it stopped. Split large file writes into several smaller Mihani_Write_File/Mihani_Edit_File calls so one reply never exceeds the limit."})
+					emit(Event{Kind: "activity", Text: "continuing (previous reply hit the token limit)"})
+				} else {
+					a.history = append(a.history, map[string]any{"role": "user", "content": "Your tool call to " + strings.Join(parseIssues, ", ") +
+						" had arguments that were not valid JSON, so it was not run. Call the same tool again with ONE complete, valid JSON object as its arguments " +
+						"(double quotes, no trailing commas, no markdown fences). Keep large file content in smaller write calls."})
+					emit(Event{Kind: "activity", Text: "nudging: tool arguments were not valid JSON"})
+				}
+				continue
+			}
+			// Budget exhausted: stop with a visible explanation. This must NOT
+			// be retriable — the reconnect loop would replay the identical
+			// request ten times and burn tokens for the same failure.
+			emit(Event{Kind: "done", Done: true})
+			return errBrokenToolCalls
+		}
 		if len(calls) == 0 {
 			// Defense in depth #2 (build mode): some models still dump file
 			// content as plain text instead of calling Mihani_Write_File — the exact
@@ -228,15 +271,24 @@ func (a *Agent) sendOpenAI(ctx context.Context, p config.Provider, prompt, mode 
 			emit(Event{Kind: "done", Done: true})
 			return nil
 		}
-		for _, call := range calls {
-			result, err := a.runTool(ctx, call.Name, call.Input, call.ID, approve, emit)
-			if err != nil {
-				return err
-			}
-			a.history = append(a.history, map[string]any{"role": "tool", "tool_call_id": call.ID, "content": clip(result, historyToolLimit)})
+		batchResults, err := a.runToolBatch(ctx, calls, approve, emit)
+		if err != nil {
+			return err
+		}
+		for i, call := range calls {
+			a.history = append(a.history, map[string]any{"role": "tool", "tool_call_id": call.ID, "content": clip(batchResults[i], historyToolLimit)})
 		}
 	}
-	return fmt.Errorf("agent stopped after %d tool iterations", a.iterations())
+	return &iterationLimitError{n: a.iterations()}
+}
+
+// iterationLimitError is the stop message when one turn exhausts its tool
+// budget. It is deliberately not retriable: the same request would burn the
+// same budget again.
+type iterationLimitError struct{ n int }
+
+func (e *iterationLimitError) Error() string {
+	return fmt.Sprintf("agent stopped: it used %d tool iterations in one turn (the per-turn limit, raise max_iterations in config.json for longer jobs). Everything it completed is above — send a short follow-up to continue.", e.n)
 }
 
 type toolCall struct {
@@ -245,6 +297,20 @@ type toolCall struct {
 }
 
 func (a *Agent) openAIRequest(ctx context.Context, p config.Provider, useTools bool, emit func(Event)) (map[string]any, []toolCall, int, int, int, error) {
+	assistant, calls, apiIn, apiOut, chars, _, err := a.openAIRequestFull(ctx, p, useTools, emit)
+	return assistant, calls, apiIn, apiOut, chars, err
+}
+
+// openAIRequestFull streams one completion. parseIssues lists tool calls the
+// model emitted with arguments that were not valid JSON: they are dropped from
+// the returned assistant message (so the history stays sendable) and reported
+// to the caller so it can ask the model to resend them.
+func (a *Agent) openAIRequestFull(ctx context.Context, p config.Provider, useTools bool, emit func(Event)) (map[string]any, []toolCall, int, int, int, []string, error) {
+	// A turn interrupted mid-tool leaves an assistant message whose tool_calls
+	// have no matching tool results. Some providers reject that history with a
+	// 400 forever, which reads as "the agent stopped working after a tool". Heal
+	// the stored history before every request.
+	a.sanitizeHistory()
 	body := map[string]any{
 		"model":          a.Cfg.CurrentModel,
 		"max_tokens":     a.Cfg.MaxTokens,
@@ -258,53 +324,61 @@ func (a *Agent) openAIRequest(ctx context.Context, p config.Provider, useTools b
 	if useTools {
 		body["tools"] = a.openAITools()
 	}
-	b, err := json.Marshal(body)
-	if err != nil {
-		return nil, nil, 0, 0, 0, err
-	}
 	base := providers.NormalizeBaseURL(p.BaseURL)
 	if base == "" {
 		base = "https://api.openai.com/v1"
 	}
-	watch, streamCtx := newIdleWatch(ctx)
-	defer watch.stop()
-	req, err := http.NewRequestWithContext(streamCtx, http.MethodPost, base+"/chat/completions", bytes.NewReader(b))
+	resp, err := a.postStream(ctx, base+"/chat/completions", body, true)
 	if err != nil {
-		return nil, nil, 0, 0, 0, err
+		// Some OpenAI-compatible gateways reject optional parameters outright
+		// (400 on stream_options, reasoning_effort or max_tokens). Without this
+		// fallback every single request failed and the reconnect loop retried
+		// ten times before giving up — the "agent just stops" report.
+		if pe, ok := err.(*providerHTTPError); ok && (pe.status == 400 || pe.status == 422) &&
+			(pe.droppable != "" || strings.Contains(strings.ToLower(pe.message), "max_tokens")) {
+			emit(Event{Kind: "activity", Text: "retrying without unsupported request options"})
+			retry := map[string]any{}
+			for k, v := range body {
+				retry[k] = v
+			}
+			if pe.droppable != "" {
+				delete(retry, pe.droppable)
+			}
+			if strings.Contains(strings.ToLower(pe.message), "max_tokens") && pe.droppable == "" {
+				if _, ok := retry["max_tokens"]; ok {
+					delete(retry, "max_tokens")
+				}
+				retry["max_completion_tokens"] = body["max_tokens"]
+			}
+			resp, err = a.postStream(ctx, base+"/chat/completions", retry, false)
+		}
+		if err != nil {
+			return nil, nil, 0, 0, 0, nil, err
+		}
 	}
-	req.Header.Set("Content-Type", "application/json")
-	if key := a.Cfg.Key(a.Cfg.CurrentProvider); key != "" {
-		req.Header.Set("Authorization", "Bearer "+key)
-	}
-	resp, err := a.client().Do(req)
-	if err != nil {
-		return nil, nil, 0, 0, 0, classifyStream(watch, ctx, err)
-	}
-	watch.beat()
 	defer resp.Body.Close()
-	if resp.StatusCode >= 300 {
-		return nil, nil, 0, 0, 0, providerError(resp, a.Cfg.CurrentModel)
-	}
-	// Gateways whose base URL is missing the API prefix answer chat requests
-	// with their web app (200 + HTML) instead of a JSON stream. Failing loudly
-	// beats a silent empty reply that looks like a cancelled turn.
-	if ct := resp.Header.Get("Content-Type"); strings.Contains(ct, "text/html") {
-		return nil, nil, 0, 0, 0, fmt.Errorf("provider answered with a web page instead of a model stream — check the base URL for %s (it should point at the API, usually ending in /v1)", a.Cfg.CurrentProvider)
-	}
 	var content strings.Builder
 	calls := map[int]*toolCallState{}
 	promptTokens, completionTokens, totalTokens := 0, 0, 0
 	responseChars, argsChars := 0, 0
+	completed := false // finish_reason or [DONE] actually arrived
 	meter := a.newStreamMeter()
-	scanner := bufio.NewScanner(beatingReader{reader: resp.Body, watch: watch})
+	scanner := bufio.NewScanner(beatingReader{reader: resp.Body, watch: a.currentWatch()})
 	scanner.Buffer(make([]byte, 4096), 16*1024*1024)
 	for scanner.Scan() {
 		line := scanner.Text()
-		if !strings.HasPrefix(line, "data: ") {
+		// Accept both "data: {...}" and "data:{...}": the spec allows the
+		// space to be omitted, and gateways that omit it used to have every
+		// chunk dropped, producing a blank reply after a long wait.
+		if !strings.HasPrefix(line, "data:") {
 			continue
 		}
-		data := strings.TrimPrefix(line, "data: ")
+		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if data == "" {
+			continue
+		}
 		if data == "[DONE]" {
+			completed = true
 			continue
 		}
 		var chunk struct {
@@ -353,6 +427,7 @@ func (a *Agent) openAIRequest(ctx context.Context, p config.Provider, useTools b
 		delta := chunk.Choices[0].Delta
 		if chunk.Choices[0].FinishReason != "" {
 			a.lastFinish = chunk.Choices[0].FinishReason
+			completed = true
 		}
 		if delta.ReasoningContent != "" || delta.Reasoning != "" {
 			part := delta.ReasoningContent + delta.Reasoning
@@ -382,7 +457,16 @@ func (a *Agent) openAIRequest(ctx context.Context, p config.Provider, useTools b
 		meter.update(responseChars+argsChars, emit)
 	}
 	if err := scanner.Err(); err != nil {
-		return nil, nil, 0, 0, 0, classifyStream(watch, ctx, err)
+		watch := a.currentWatch()
+		a.watch = nil
+		watch.stop()
+		return nil, nil, 0, 0, 0, nil, classifyStream(watch, ctx, err)
+	}
+	// The stream is fully consumed: disarm the idle watchdog so its timer
+	// cannot fire later and cancel an unrelated request's context.
+	if a.watch != nil {
+		a.watch.stop()
+		a.watch = nil
 	}
 	assistant := map[string]any{"role": "assistant", "content": nil}
 	if content.Len() > 0 {
@@ -396,15 +480,32 @@ func (a *Agent) openAIRequest(ctx context.Context, p config.Provider, useTools b
 	sort.Ints(indexes)
 	var result []toolCall
 	var rawCalls []map[string]any
+	var parseIssues []string
 	for _, index := range indexes {
 		state := calls[index]
 		input := map[string]any{}
-		if err := json.Unmarshal([]byte(state.Arguments), &input); err != nil {
-			// The stream ended mid tool call: partial JSON arguments are not
-			// a valid payload for any tool. A sentinel error lets the caller
-			// decide: "length" finish gets an in-turn continuation nudge,
-			// anything else retries via the reconnect loop.
-			return nil, nil, 0, 0, 0, fmt.Errorf("%w: %s", errTruncated, state.Name)
+		if strings.TrimSpace(state.Arguments) == "" || strings.TrimSpace(state.Arguments) == "null" {
+			input = map[string]any{}
+		} else if err := json.Unmarshal([]byte(state.Arguments), &input); err != nil || input == nil {
+			input = map[string]any{}
+			if completed {
+				// The stream finished on its own, so the arguments are simply
+				// malformed: repair what is repairable and, failing that, drop
+				// the call from history and ask the model to resend it.
+				repaired, repairedOK := parseToolArguments(state.Arguments)
+				if repairedOK {
+					input = repaired
+				} else {
+					parseIssues = append(parseIssues, state.Name)
+					continue
+				}
+			} else {
+				// The stream died mid tool-call: partial JSON arguments are not
+				// a valid payload for any tool. A sentinel error lets the caller
+				// decide: "length" finish gets an in-turn continuation nudge,
+				// anything else retries via the reconnect loop.
+				return nil, nil, 0, 0, 0, nil, fmt.Errorf("%w: %s", errTruncated, state.Name)
+			}
 		}
 		id := state.ID
 		if id == "" {
@@ -425,7 +526,162 @@ func (a *Agent) openAIRequest(ctx context.Context, p config.Provider, useTools b
 	if promptTokens == 0 && totalTokens > completionTokens {
 		promptTokens = totalTokens - completionTokens
 	}
-	return assistant, result, promptTokens, completionTokens, responseChars + argsChars, nil
+	return assistant, result, promptTokens, completionTokens, responseChars + argsChars, parseIssues, nil
+}
+
+// postStream issues the chat request and returns a 2xx streaming response. The
+// idle watchdog it installs stays armed for the following scanner loop.
+func (a *Agent) postStream(ctx context.Context, url string, body map[string]any, _ bool) (*http.Response, error) {
+	b, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	// Disarm any watchdog left over from a previous attempt before arming the
+	// new one, so two timers can never race to cancel this request.
+	if a.watch != nil {
+		a.watch.stop()
+	}
+	watch, streamCtx := newIdleWatch(ctx)
+	a.watch = watch
+	req, err := http.NewRequestWithContext(streamCtx, http.MethodPost, url, bytes.NewReader(b))
+	if err != nil {
+		watch.stop()
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if key := a.Cfg.Key(a.Cfg.CurrentProvider); key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
+	resp, err := a.client().Do(req)
+	if err != nil {
+		err = classifyStream(watch, ctx, err)
+		watch.stop()
+		return nil, err
+	}
+	watch.beat()
+	if resp.StatusCode >= 300 {
+		err := providerError(resp, a.Cfg.CurrentModel)
+		resp.Body.Close()
+		watch.stop()
+		return nil, err
+	}
+	// Gateways whose base URL is missing the API prefix answer chat requests
+	// with their web app (200 + HTML) instead of a JSON stream. Failing loudly
+	// beats a silent empty reply that looks like a cancelled turn.
+	if ct := resp.Header.Get("Content-Type"); strings.Contains(ct, "text/html") {
+		resp.Body.Close()
+		watch.stop()
+		return nil, fmt.Errorf("provider answered with a web page instead of a model stream — check the base URL for %s (it should point at the API, usually ending in /v1)", a.Cfg.CurrentProvider)
+	}
+	return resp, nil
+}
+
+func (a *Agent) currentWatch() *idleWatch {
+	if a.watch != nil {
+		return a.watch
+	}
+	// A detached watchdog that was never armed: beat/stop are cheap no-ops, so
+	// a caller can still use it without nil checks.
+	cancel := context.CancelFunc(func() {})
+	return &idleWatch{cancel: cancel, timer: time.AfterFunc(time.Hour, func() {})}
+}
+
+// parseToolArguments decodes a tool call's argument string, repairing the two
+// shapes models actually get wrong instead of failing the whole turn.
+func parseToolArguments(raw string) (map[string]any, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "null" {
+		return map[string]any{}, true
+	}
+	var input map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &input); err == nil {
+		if input == nil {
+			input = map[string]any{}
+		}
+		return input, true
+	}
+	// Repair 1: trailing commas before a closing brace/bracket.
+	repaired := trailingCommaRe.ReplaceAllString(trimmed, "$1")
+	if err := json.Unmarshal([]byte(repaired), &input); err == nil && input != nil {
+		return input, true
+	}
+	// Repair 2: the object was truncated mid-stream; close whatever is open and
+	// keep the fields that did arrive.
+	if repaired, ok := closeOpenJSON(trimmed); ok {
+		if err := json.Unmarshal([]byte(repaired), &input); err == nil && input != nil {
+			return input, true
+		}
+	}
+	return nil, false
+}
+
+var trailingCommaRe = regexp.MustCompile(`,(\s*[}\]])`)
+
+// closeOpenJSON appends the missing closers to a truncated JSON object, and
+// drops a trailing partial key/value that could not be salvaged.
+func closeOpenJSON(s string) (string, bool) {
+	if !strings.HasPrefix(strings.TrimSpace(s), "{") {
+		return "", false
+	}
+	s = strings.TrimSpace(s)
+	for len(s) > 0 {
+		if suffix, ok := jsonSuffix(s); ok {
+			return s + suffix, true
+		}
+		// Trim one rune off the end and try again; a partial string or number
+		// at the tail is the usual culprit.
+		r := []rune(s)
+		s = strings.TrimRight(string(r[:len(r)-1]), " \t\r\n,:")
+	}
+	return "", false
+}
+
+// jsonSuffix returns the closers needed to balance s, or false when s ends in
+// a state that cannot safely be closed. A string cut off mid-value is NOT
+// repaired: closing the quote would hand a truncated file body to
+// Mihani_Write_File and silently write corrupted content. Those cases get the
+// "resend / split the write" nudge instead.
+func jsonSuffix(s string) (string, bool) {
+	var stack []rune
+	inString, escaped := false, false
+	for _, r := range s {
+		if inString {
+			switch {
+			case escaped:
+				escaped = false
+			case r == '\\':
+				escaped = true
+			case r == '"':
+				inString = false
+			}
+			continue
+		}
+		switch r {
+		case '"':
+			inString = true
+		case '{':
+			stack = append(stack, '}')
+		case '[':
+			stack = append(stack, ']')
+		case '}', ']':
+			if len(stack) == 0 || stack[len(stack)-1] != r {
+				return "", false
+			}
+			stack = stack[:len(stack)-1]
+		}
+	}
+	if inString || escaped {
+		return "", false
+	}
+	trimmed := strings.TrimRight(s, " \t\r\n")
+	if len(trimmed) == 0 || strings.HasSuffix(trimmed, ",") || strings.HasSuffix(trimmed, ":") {
+		return "", false
+	}
+	var b strings.Builder
+	for i := len(stack) - 1; i >= 0; i-- {
+		b.WriteRune(stack[i])
+	}
+	return b.String(), b.Len() > 0
 }
 
 type toolCallState struct{ ID, Name, Arguments string }
@@ -448,20 +704,23 @@ func (a *Agent) sendAnthropic(ctx context.Context, p config.Provider, prompt, mo
 			emit(Event{Kind: "done", Done: true})
 			return nil
 		}
+		batchResults, runErr := a.runToolBatch(ctx, calls, approve, emit)
+		if runErr != nil {
+			return runErr
+		}
 		results := make([]map[string]any, 0, len(calls))
-		for _, call := range calls {
-			result, runErr := a.runTool(ctx, call.Name, call.Input, call.ID, approve, emit)
-			if runErr != nil {
-				return runErr
-			}
-			results = append(results, map[string]any{"type": "tool_result", "tool_use_id": call.ID, "content": clip(result, historyToolLimit)})
+		for i, call := range calls {
+			results = append(results, map[string]any{"type": "tool_result", "tool_use_id": call.ID, "content": clip(batchResults[i], historyToolLimit)})
 		}
 		a.history = append(a.history, map[string]any{"role": "user", "content": results})
 	}
-	return fmt.Errorf("agent stopped after %d tool iterations", a.iterations())
+	return &iterationLimitError{n: a.iterations()}
 }
 
 func (a *Agent) anthropicRequest(ctx context.Context, p config.Provider, mode string, emit func(Event)) (map[string]any, []toolCall, int, int, int, error) {
+	// Anthropic rejects a request whose tool_use blocks have no tool_result
+	// (an interrupted turn leaves exactly that), so heal the history first.
+	a.sanitizeAnthropicHistory()
 	body := map[string]any{
 		"model":      a.Cfg.CurrentModel,
 		"max_tokens": a.Cfg.MaxTokens,
@@ -506,10 +765,10 @@ func (a *Agent) anthropicRequest(ctx context.Context, p config.Provider, mode st
 	scanner.Buffer(make([]byte, 4096), 16*1024*1024)
 	for scanner.Scan() {
 		line := scanner.Text()
-		if !strings.HasPrefix(line, "data: ") {
+		if !strings.HasPrefix(line, "data:") {
 			continue
 		}
-		data := strings.TrimPrefix(line, "data: ")
+		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
 		var event struct {
 			Type         string         `json:"type"`
 			Index        int            `json:"index"`
@@ -610,24 +869,117 @@ func (a *Agent) anthropicRequest(ctx context.Context, p config.Provider, mode st
 
 const historyToolLimit = 6000
 
-func (a *Agent) runTool(ctx context.Context, rawName string, input map[string]any, id string, approve func(string, map[string]any) bool, emit func(Event)) (string, error) {
+// isParallelSafe reports whether a tool is read-only and non-interactive so
+// multiple consecutive calls from the same turn can safely run concurrently.
+func isParallelSafe(rawName string) bool {
+	switch tools.Normalize(rawName) {
+	case tools.ToolReadFile, tools.ToolListDir, tools.ToolSearchFiles,
+		tools.ToolGrep, tools.ToolGlob, tools.ToolImageReader,
+		tools.ToolWebSearch, tools.ToolWebFetch, tools.ToolSubagent:
+		return true
+	}
+	return false
+}
+
+// runToolBatch executes a turn's tool calls while preserving result order.
+// Consecutive read-only calls run in parallel; mutating or interactive calls
+// run sequentially so approvals, snapshots, and file writes stay deterministic.
+func (a *Agent) runToolBatch(ctx context.Context, calls []toolCall, approve func(string, map[string]any) bool, emit func(Event)) ([]string, error) {
+	results := make([]string, len(calls))
+	if len(calls) == 1 {
+		res, err := a.runTool(ctx, calls[0].Name, calls[0].Input, calls[0].ID, approve, emit)
+		if err != nil {
+			return nil, err
+		}
+		results[0] = res
+		return results, nil
+	}
+
+	var emitMu sync.Mutex
+	safeEmit := func(ev Event) {
+		emitMu.Lock()
+		defer emitMu.Unlock()
+		emit(ev)
+	}
+
+	for i := 0; i < len(calls); {
+		if !isParallelSafe(calls[i].Name) {
+			res, err := a.runTool(ctx, calls[i].Name, calls[i].Input, calls[i].ID, approve, safeEmit)
+			if err != nil {
+				return nil, err
+			}
+			results[i] = res
+			i++
+			continue
+		}
+		j := i + 1
+		for j < len(calls) && isParallelSafe(calls[j].Name) {
+			j++
+		}
+		if j-i == 1 {
+			res, err := a.runTool(ctx, calls[i].Name, calls[i].Input, calls[i].ID, approve, safeEmit)
+			if err != nil {
+				return nil, err
+			}
+			results[i] = res
+			i = j
+			continue
+		}
+		var wg sync.WaitGroup
+		errs := make([]error, j-i)
+		for k := i; k < j; k++ {
+			idx := k
+			call := calls[idx]
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				res, err := a.runTool(ctx, call.Name, call.Input, call.ID, approve, safeEmit)
+				results[idx] = res
+				errs[idx-i] = err
+			}()
+		}
+		wg.Wait()
+		for _, err := range errs {
+			if err != nil {
+				return nil, err
+			}
+		}
+		i = j
+	}
+	return results, nil
+}
+
+func (a *Agent) runTool(ctx context.Context, rawName string, input map[string]any, id string, approve func(string, map[string]any) bool, emit func(Event)) (result string, err error) {
 	// Normalize legacy/case-variant names first so events, previews, and the
 	// approval modal all show (and gate on) the canonical Mihani_* name.
 	name := tools.Normalize(rawName)
+	// A panic inside one tool (a nil map, a bad path, an unexpected upstream
+	// payload) used to unwind through the command goroutine and take the whole
+	// terminal down. Report it as a tool error instead so the turn continues.
+	defer func() {
+		if r := recover(); r != nil {
+			result = fmt.Sprintf("ERROR: the %s tool crashed: %v (nothing was changed by this call — try a different approach)", name, r)
+			emit(Event{Kind: "tool_done", Tool: name, ToolResult: result, ToolCallID: id, Input: input})
+		}
+	}()
 	emit(Event{Kind: "tool_start", Tool: name, Input: input, ToolCallID: id})
 	if name == tools.ToolAskUser {
 		return a.askUser(ctx, input, emit)
+	}
+	if name == tools.ToolSubagent {
+		return a.runSubagent(ctx, input, id, emit)
 	}
 	definition := tools.Lookup(name)
 	if preview := tools.Preview(name, input, a.Root); preview != "" {
 		emit(Event{Kind: "tool_preview", Tool: name, ToolResult: secrets.Redact(preview), ToolCallID: id})
 	}
-	if definition.Dangerous && !approve(name, input) {
-		result := "User declined to run this tool."
+	if definition.Dangerous && !approvedSafely(approve, name, input) {
+		result = "User declined to run this tool."
 		emit(Event{Kind: "tool_done", Tool: name, ToolResult: result, ToolCallID: id, Input: input})
 		return result, nil
 	}
-	var result string
+	change, hasChange := tools.ComputeFileChange(name, input, a.Root)
+	result = ""
 	if strings.HasPrefix(name, "mcp.") {
 		parts := strings.SplitN(strings.TrimPrefix(name, "mcp."), ".", 2)
 		if len(parts) != 2 {
@@ -656,8 +1008,28 @@ func (a *Agent) runTool(ctx context.Context, rawName string, input map[string]an
 	}
 	// Never let a secret reach the transcript, the model history, or logs.
 	result = secrets.Redact(result)
-	emit(Event{Kind: "tool_done", Tool: name, ToolResult: result, ToolCallID: id, Input: input})
+	doneEv := Event{Kind: "tool_done", Tool: name, ToolResult: result, ToolCallID: id, Input: input}
+	if hasChange && strings.HasPrefix(result, "OK:") {
+		change.Diff = secrets.Redact(change.Diff)
+		doneEv.Change = &change
+	}
+	emit(doneEv)
 	return result, nil
+}
+
+// approvedSafely asks the approval callback, treating a panic or a missing
+// callback as a denial. A broken approval hook must never crash the app or be
+// silently interpreted as consent.
+func approvedSafely(approve func(string, map[string]any) bool, name string, input map[string]any) (ok bool) {
+	if approve == nil {
+		return false
+	}
+	defer func() {
+		if recover() != nil {
+			ok = false
+		}
+	}()
+	return approve(name, input)
 }
 
 // askUser pauses the agent loop and hands the question to the UI, which
@@ -1011,6 +1383,9 @@ func (a *Agent) Close() {
 type providerHTTPError struct {
 	status  int
 	message string
+	// droppable names an optional request field the provider rejected, so the
+	// caller can retry the same request without it instead of failing the turn.
+	droppable string
 }
 
 func (e *providerHTTPError) Error() string { return e.message }
@@ -1079,7 +1454,20 @@ type providerModelError struct {
 
 func (e *providerModelError) Error() string { return e.message }
 
-var missingModelWords = []string{"model_not_found", "no available channel for model", "does not exist", "unknown model"}
+var missingModelWords = []string{
+	"model_not_found",
+	"no available channel for model",
+	"does not exist",
+	"unknown model",
+	// Upstreams that validate against an allow-list answer with a 500 and this
+	// wording ("Value error, Model must be one of the following: ..."). That is
+	// a permanent mismatch, not a server hiccup, so it must not be retried.
+	"model must be one of",
+	"invalid model",
+	"unsupported model",
+	"model is not supported",
+	"no such model",
+}
 
 // looksLikeMissingModel reports whether a provider response says the requested
 // model has no channel upstream.
@@ -1098,22 +1486,75 @@ func looksLikeMissingModel(status int, body string) bool {
 var (
 	errTruncated     = errors.New("provider response truncated mid tool-call")
 	errEmptyResponse = errors.New("provider returned an empty response")
+
+	// errBrokenToolCalls means the model repeatedly emitted tool calls whose
+	// arguments were unusable. Retrying the same request cannot fix it, so the
+	// reconnect loop must skip it and the user gets an explicit message.
+	errBrokenToolCalls = &providerModelError{message: "The model kept sending tool calls with unusable arguments, so this turn was stopped. " +
+		"Send the request again, switch model with /models, or ask for the work in smaller steps."}
 )
 
-var creditWords = []string{"credit", "balance", "quota", "insufficient", "billing", "payment", "subscription", "arrear"}
+// Two different "no money" failures reach the user through the same endpoint,
+// and they need different advice:
+//
+//   - the user's own weekly plan allowance ran out (the site's own
+//     credits_exhausted code). Fixable by the user: wait for the Saturday
+//     refill or upgrade.
+//   - the upstream relay behind the chosen model is out of balance or gone
+//     ("All upstream attempts failed … 403 … 额度不足"). NOT the user's fault
+//     and not fixable from the CLI: the honest advice is to try another model
+//     and report it if it persists.
+//
+// Both must fail fast — retrying either burns time on a deterministic denial.
+var ownQuotaMarkers = []string{"credits_exhausted", "device_credits_exhausted", "weekly quota", "insufficient credits"}
 
-func looksLikeCreditExhausted(status int, body string) bool {
-	if status == 402 {
-		return true
-	}
-	if status != 400 && status != 403 {
-		return false
-	}
+// upstreamQuotaWords appear inside relay failures. Chinese is included because
+// the New-API family relays answer in it.
+var upstreamQuotaWords = []string{
+	"额度不足", "余额不足", "欠费", "额度上限", "quota", "balance", "insufficient",
+	"billing", "payment", "arrear", "pre_consume_token_quota_failed",
+}
+
+// looksLikeUpstreamFailure reports whether the response came wrapped as an
+// upstream relay failure ("All upstream attempts failed", type upstream_error).
+func looksLikeUpstreamFailure(body string) bool {
 	b := strings.ToLower(body)
-	for _, w := range creditWords {
+	return strings.Contains(b, "all upstream attempts failed") ||
+		strings.Contains(b, `"type":"upstream_error"`) ||
+		strings.Contains(b, "upstream provider error")
+}
+
+func containsAny(b string, words []string) bool {
+	for _, w := range words {
 		if strings.Contains(b, w) {
 			return true
 		}
+	}
+	return false
+}
+
+// looksLikeOwnQuotaExhausted is the user's own weekly allowance being spent.
+func looksLikeOwnQuotaExhausted(status int, body string) bool {
+	if status == 402 && !looksLikeUpstreamFailure(body) {
+		return true
+	}
+	return containsAny(strings.ToLower(body), ownQuotaMarkers)
+}
+
+// looksLikeChannelQuotaExhausted is the relay behind the model being dry. It
+// wraps its denial in a generic 500, so the body decides regardless of status.
+func looksLikeChannelQuotaExhausted(status int, body string) bool {
+	if looksLikeOwnQuotaExhausted(status, body) {
+		return false
+	}
+	b := strings.ToLower(body)
+	if looksLikeUpstreamFailure(body) && containsAny(b, upstreamQuotaWords) {
+		return true
+	}
+	// A bare 402/403 that talks about balance without the upstream wrapper is
+	// still a relay-side denial on this API.
+	if (status == 402 || status == 403) && containsAny(b, upstreamQuotaWords) {
+		return true
 	}
 	return false
 }
@@ -1142,6 +1583,12 @@ func DescribeError(err error) string {
 	var modelErr *providerModelError
 	if errors.As(err, &modelErr) {
 		return modelErr.message
+	}
+	// The turn-limit stop is already a complete, actionable sentence; showing
+	// the generic "something went wrong" for it would hide the fix.
+	var limitErr *iterationLimitError
+	if errors.As(err, &limitErr) {
+		return limitErr.Error()
 	}
 	var pe *providerHTTPError
 	if errors.As(err, &pe) {
@@ -1190,6 +1637,7 @@ func Retriable(err error) bool {
 func providerError(resp *http.Response, currentModel string) error {
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
 	bodyStr := string(body)
+	droppable := rejectedOption(bodyStr)
 	var payload struct {
 		Error struct {
 			Message string `json:"message"`
@@ -1206,11 +1654,10 @@ func providerError(resp *http.Response, currentModel string) error {
 			return &providerModelError{message: "The model \"" + currentModel +
 				"\" is not available on this provider right now — pick another one with /models (or /providers). Nothing is wrong with your setup; this model simply has no channel upstream."}
 		}
-		if looksLikeCreditExhausted(resp.StatusCode, msg) {
-			return &providerCreditError{status: resp.StatusCode, message: msg +
-				" The provider reports exhausted credits/budget — open /settings → “Reset usage window”, add your personal API key, or switch provider with /providers"}
+		if qerr := quotaFailure(resp.StatusCode, msg, currentModel); qerr != nil {
+			return qerr
 		}
-		return &providerHTTPError{status: resp.StatusCode, message: msg}
+		return &providerHTTPError{status: resp.StatusCode, message: msg, droppable: droppable}
 	}
 	excerpt := strings.TrimSpace(bodyStr)
 	msg := fmt.Sprintf("provider returned %s", resp.Status)
@@ -1221,11 +1668,215 @@ func providerError(resp *http.Response, currentModel string) error {
 		return &providerModelError{message: "The model \"" + currentModel +
 			"\" is not available on this provider right now — pick another one with /models (or /providers). Nothing is wrong with your setup; this model simply has no channel upstream."}
 	}
-	if looksLikeCreditExhausted(resp.StatusCode, msg) {
-		return &providerCreditError{status: resp.StatusCode, message: msg +
-			" The provider reports exhausted credits/budget — open /settings → “Reset usage window”, add your personal API key, or switch provider with /providers"}
+	if qerr := quotaFailure(resp.StatusCode, msg, currentModel); qerr != nil {
+		return qerr
 	}
-	return &providerHTTPError{status: resp.StatusCode, message: msg}
+	return &providerHTTPError{status: resp.StatusCode, message: msg, droppable: droppable}
+}
+
+// quotaFailure decides which of the two balance failures this is and returns
+// the matching, non-retriable error (nil when neither matches).
+func quotaFailure(status int, body, model string) error {
+	switch {
+	case looksLikeOwnQuotaExhausted(status, body):
+		return &providerCreditError{status: status, message: ownQuotaMessage()}
+	case looksLikeChannelQuotaExhausted(status, body):
+		return &providerCreditError{status: status, message: channelQuotaMessage(model)}
+	}
+	return nil
+}
+
+// ownQuotaMessage: the user's weekly allowance is spent. They can wait or pay.
+func ownQuotaMessage() string {
+	return "Your Mihani weekly quota is used up. It refills every Saturday — /usage shows the numbers. " +
+		"Need more before then? Upgrade at " + config.SiteBaseURL + "/ai.html. Nothing further was charged."
+}
+
+// channelQuotaMessage: the relay behind this model is dry or gone. The user's
+// allowance is not the limiter, and no amount of topping up their plan fixes
+// the relay, so the message must not pretend otherwise.
+func channelQuotaMessage(model string) string {
+	return "The upstream provider behind \"" + model + "\" refused the request — its channel is out of balance or " +
+		"unavailable right now. Your plan usage is not the limit (check /usage to confirm). " +
+		"Try another model with /models, or try again later; if it keeps failing, report the model on " + config.SiteBaseURL + "/ai.html."
+}
+
+// optionalRequestFields are the request keys some OpenAI-compatible gateways
+// reject even though the official API accepts them.
+var optionalRequestFields = []string{"stream_options", "reasoning_effort"}
+
+// rejectedOption reports which optional field a 400/422 response blames, so the
+// request can be retried without it. Careful, deliberate matching: only a field
+// named in the error counts, never a guess.
+func rejectedOption(body string) string {
+	lower := strings.ToLower(body)
+	for _, field := range optionalRequestFields {
+		if strings.Contains(lower, strings.ToLower(field)) {
+			return field
+		}
+	}
+	return ""
+}
+
+// sanitizeHistory makes the stored conversation acceptable to every provider
+// before it is sent. Two things used to poison a session permanently, so every
+// later request failed with a 400 and the CLI looked broken:
+//
+//   - an assistant message carrying tool_calls whose results never arrived
+//     (the turn was interrupted, or a tool was skipped), and
+//   - a stray "tool" message whose tool_call_id matches no call.
+//
+// Both are legal to drop: they carry no information the model needs to
+// continue, and an unmatched tool result is not a valid request at all.
+func (a *Agent) sanitizeHistory() {
+	if len(a.history) == 0 {
+		return
+	}
+	answered := map[string]bool{}
+	for _, msg := range a.history {
+		if fmt.Sprint(msg["role"]) == "tool" {
+			answered[fmt.Sprint(msg["tool_call_id"])] = true
+		}
+	}
+	out := make([]map[string]any, 0, len(a.history))
+	for _, msg := range a.history {
+		role := fmt.Sprint(msg["role"])
+		if role == "tool" {
+			// Keep only results for calls that are actually in the history.
+			if !answered[fmt.Sprint(msg["tool_call_id"])] || !hasCallFor(a.history, fmt.Sprint(msg["tool_call_id"])) {
+				continue
+			}
+			out = append(out, msg)
+			continue
+		}
+		if role == "assistant" {
+			rawCalls, ok := msg["tool_calls"]
+			if ok {
+				kept := make([]any, 0)
+				for _, call := range mapsOf(rawCalls) {
+					id := fmt.Sprint(call["id"])
+					if id != "" && answered[id] {
+						kept = append(kept, call)
+					}
+				}
+				if len(kept) == 0 {
+					// No result survived: drop the call list entirely so the
+					// message is plain assistant text.
+					delete(msg, "tool_calls")
+				} else {
+					msg["tool_calls"] = kept
+				}
+				// An assistant message that is now empty is noise.
+				if c, _ := msg["content"].(string); strings.TrimSpace(c) == "" && msg["tool_calls"] == nil {
+					continue
+				}
+			}
+		}
+		out = append(out, msg)
+	}
+	a.history = out
+}
+
+// mapsOf normalizes a JSON list value (either in-process []map[string]any or
+// decoded []any) into a slice of maps.
+func mapsOf(v any) []map[string]any {
+	switch items := v.(type) {
+	case []map[string]any:
+		return items
+	case []any:
+		out := make([]map[string]any, 0, len(items))
+		for _, item := range items {
+			if m, ok := item.(map[string]any); ok {
+				out = append(out, m)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+// sanitizeAnthropicHistory drops tool_use content blocks whose tool_result
+// never arrived, plus any orphaned tool_result blocks. Anthropic returns 400
+// for both shapes, which used to poison a session after one interrupted turn.
+func (a *Agent) sanitizeAnthropicHistory() {
+	if len(a.history) == 0 {
+		return
+	}
+	answered := map[string]bool{}
+	for _, msg := range a.history {
+		for _, part := range toolResults(msg["content"]) {
+			if fmt.Sprint(part["type"]) == "tool_result" {
+				answered[fmt.Sprint(part["tool_use_id"])] = true
+			}
+		}
+	}
+	used := map[string]bool{}
+	out := make([]map[string]any, 0, len(a.history))
+	for _, msg := range a.history {
+		switch fmt.Sprint(msg["role"]) {
+		case "assistant":
+			parts := toolResults(msg["content"])
+			if len(parts) == 0 {
+				out = append(out, msg)
+				continue
+			}
+			kept := make([]map[string]any, 0, len(parts))
+			for _, part := range parts {
+				if fmt.Sprint(part["type"]) == "tool_use" {
+					id := fmt.Sprint(part["id"])
+					if !answered[id] {
+						continue // no result ever arrived
+					}
+					used[id] = true
+				}
+				kept = append(kept, part)
+			}
+			if len(kept) == 0 {
+				continue
+			}
+			msg["content"] = kept
+			out = append(out, msg)
+		case "user":
+			parts := toolResults(msg["content"])
+			if len(parts) == 0 {
+				out = append(out, msg)
+				continue
+			}
+			kept := make([]map[string]any, 0, len(parts))
+			for _, part := range parts {
+				if fmt.Sprint(part["type"]) == "tool_result" && !used[fmt.Sprint(part["tool_use_id"])] {
+					continue // orphaned result
+				}
+				kept = append(kept, part)
+			}
+			if len(kept) == 0 {
+				continue
+			}
+			msg["content"] = kept
+			out = append(out, msg)
+		default:
+			out = append(out, msg)
+		}
+	}
+	a.history = out
+}
+
+// hasCallFor reports whether any assistant message in history declares id.
+func hasCallFor(history []map[string]any, id string) bool {
+	if id == "" {
+		return false
+	}
+	for _, msg := range history {
+		if fmt.Sprint(msg["role"]) != "assistant" {
+			continue
+		}
+		for _, call := range mapsOf(msg["tool_calls"]) {
+			if fmt.Sprint(call["id"]) == id {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func estimateTokens(s string) int {
@@ -1325,7 +1976,7 @@ func SystemPrompt(mode, root string) string {
 	return b.String()
 }
 
-const basePrompt = "You are Mihani Code, a concise terminal coding agent. Inspect before editing. Explain changes briefly. Never claim a change was made unless a tool succeeded. Keep output practical. Prefer Mihani_Edit_File over rewriting whole files. NEVER paste full file content in your reply — create or modify files only with the Mihani_Write_File/Mihani_Edit_File tools (several smaller calls for large files); chat text is for explanations and summaries. Use markdown formatting in responses. For multi-step work (3+ steps), create a visible task list with the Mihani_Todo_Write tool up front and update item statuses (pending, in_progress, done) as you progress. When a decision genuinely needs the user, use the Mihani_Ask_User tool with concrete options instead of guessing. You have exactly the tools listed in the tool section. Be strictly honest: never claim you read, wrote, or ran something unless the matching tool actually returned a result this session, and never invent a tool_result. If a tool you were told about is not actually present in your tool list for this session, say so plainly and suggest the best alternative instead of pretending to have used it; if a tool call is rejected, correct the arguments against the listed schema and continue rather than giving up. When Mihani_Bash runs a command that does not exit, such as a game, a server, or a script waiting for input, the process tree is stopped at the time limit and the tool result tells you why it stopped and what it printed. Read that report before you decide the script failed, and do not start the same long-running program again in a loop."
+const basePrompt = "You are Mihani Code, a concise terminal coding agent. Inspect before editing. Explain changes briefly. Never claim a change was made unless a tool succeeded. Keep output practical. Prefer Mihani_Edit_File (or Mihani_Multi_Edit for several changes in one file) over rewriting whole files. File writes and edits automatically report [diagnostics] if syntax errors are detected — fix them immediately. For broad codebase exploration that would otherwise fill your context, delegate read-only research to Mihani_Subagent. NEVER paste full file content in your reply — create or modify files only with the Mihani_Write_File/Mihani_Edit_File/Mihani_Multi_Edit tools (several smaller calls for large files); chat text is for explanations and summaries. Use markdown formatting in responses. For multi-step work (3+ steps), create a visible task list with the Mihani_Todo_Write tool up front and update item statuses (pending, in_progress, done) as you progress. When a decision genuinely needs the user, use the Mihani_Ask_User tool with concrete options instead of guessing. You have exactly the tools listed in the tool section. Be strictly honest: never claim you read, wrote, or ran something unless the matching tool actually returned a result this session, and never invent a tool_result. If a tool you were told about is not actually present in your tool list for this session, say so plainly and suggest the best alternative instead of pretending to have used it; if a tool call is rejected, correct the arguments against the listed schema and continue rather than giving up. When Mihani_Bash runs a command that does not exit, such as a game, a server, or a script waiting for input, the process tree is stopped at the time limit and the tool result tells you why it stopped and what it printed. Read that report before you decide the script failed, and do not start the same long-running program again in a loop."
 
 func workspaceContext(root string) string {
 	var b strings.Builder
@@ -1393,11 +2044,14 @@ func (a *Agent) anthropicTools() []map[string]any {
 // cannot even be offered Mihani_Write_File/Mihani_Edit_File/Mihani_Delete_File/Mihani_Bash; build and
 // research keep the full tool set (research may write deliverables).
 func (a *Agent) hidesTool(name string) bool {
+	if a.subagentDepth > 0 && name == tools.ToolSubagent {
+		return true
+	}
 	if a.mode != "ask" && a.mode != "plan" {
 		return false
 	}
 	switch name {
-	case tools.ToolWriteFile, tools.ToolEditFile, tools.ToolDeleteFile, tools.ToolBash:
+	case tools.ToolWriteFile, tools.ToolEditFile, tools.ToolMultiEdit, tools.ToolDeleteFile, tools.ToolBash:
 		return true
 	}
 	return false

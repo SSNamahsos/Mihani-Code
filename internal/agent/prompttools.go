@@ -324,5 +324,5 @@ func (a *Agent) sendPromptBased(ctx context.Context, p config.Provider, prompt, 
 		}
 		a.history = append(a.history, map[string]any{"role": "user", "content": results.String()})
 	}
-	return fmt.Errorf("agent stopped after %d tool iterations", a.iterations())
+	return &iterationLimitError{n: a.iterations()}
 }

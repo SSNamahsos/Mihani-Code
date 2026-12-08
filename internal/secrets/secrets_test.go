@@ -5,25 +5,12 @@ import (
 	"testing"
 )
 
-// The embedded credentials must decode to real keys and redaction must scrub
-// them from arbitrary text — this is the core of "users cannot read the key".
-// Source-only builds (placeholder blob) skip the credential-specific checks.
-func TestEmbeddedKeysDecodeAndRedact(t *testing.T) {
-	if Primary() == "" && Secondary() == "" {
-		t.Skip("placeholder blob.bin — no embedded credentials in this source build")
-	}
-	for _, key := range []string{Primary(), Secondary()} {
-		if !strings.HasPrefix(key, "sk-") || len(key) < 20 {
-			t.Fatalf("embedded credential did not decode correctly: %q", Redact(key))
-		}
-		leaked := "tool output contains " + key + " inside logs"
-		got := Redact(leaked)
-		if strings.Contains(got, key) {
-			t.Fatal("Redact failed to remove an embedded secret")
-		}
-		if !strings.Contains(got, "[redacted]") {
-			t.Fatalf("expected [redacted] marker, got %q", got)
-		}
+// No credential ships in the binary any more: the Mihani provider runs on the
+// key the user's own account creates. The redaction machinery still has to
+// scrub whatever the user registers.
+func TestNoEmbeddedCredentialsShip(t *testing.T) {
+	if Primary() != "" || Secondary() != "" {
+		t.Fatal("a released build must embed no provider credential")
 	}
 }
 
@@ -48,5 +35,20 @@ func TestPlainTextPassesThrough(t *testing.T) {
 	in := "ordinary output with no secrets at all"
 	if out := Redact(in); out != in {
 		t.Fatalf("clean text was modified: %q", out)
+	}
+}
+
+// A user's API key and site session must be scrubbed from tool output too.
+func TestUserCredentialsAreRedacted(t *testing.T) {
+	key := "mc-user-api-key-abcdef123456"
+	session := "session-cookie-value-0987654321"
+	Register(key)
+	Register(session)
+	in := "curl -H 'Authorization: Bearer " + key + "' -b 'mc_session=" + session + "'"
+	out := Redact(in)
+	for _, secret := range []string{key, session} {
+		if strings.Contains(out, secret) {
+			t.Fatalf("secret leaked: %q", out)
+		}
 	}
 }

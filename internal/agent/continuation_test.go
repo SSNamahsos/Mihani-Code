@@ -38,8 +38,18 @@ func TestCreditExhaustionNotRetriable(t *testing.T) {
 	if Retriable(err) {
 		t.Fatalf("402 billing error must not be retriable: %v", err)
 	}
-	if !strings.Contains(err.Error(), "Reset usage window") {
-		t.Fatalf("credit error should point at the fix, got: %v", err)
+	// The 402-with-credits wording is the user's own allowance: the fix is
+	// /usage (the numbers) or the upgrade page, not another model.
+	for _, want := range []string{"/usage", "/ai.html", "refills every Saturday"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("own-quota error should point at %s, got: %v", want, err)
+		}
+	}
+	// It must never leak the upstream host or its raw (often foreign-language) text.
+	for _, bad := range []string{"cun.ai", "http://cun", "额度", "new_api_error"} {
+		if strings.Contains(err.Error(), bad) {
+			t.Fatalf("credit error leaks upstream detail %q: %v", bad, err)
+		}
 	}
 }
 
