@@ -2,13 +2,10 @@
 // transcript, and persisted files — so credentials can never leak to the
 // model, the user, or disk.
 //
-// For local development only: drop a git-ignored blob.bin with
-// XOR-masked hex entries (see secrets.go). The committed placeholder is
-// empty, so distributed binaries build with NO embedded credentials.
-//
-// To use the built-in providers without embedded keys, deploy the
-// key-protecting gateway (gateway-worker/) and point the client at it
-// via MIHANI_GATEWAY.
+// The released app embeds NO provider credential. The Mihani API provider runs
+// on the API key each user's own site account creates through /login, so there
+// is nothing in the binary to extract. A git-ignored blob.bin can still seed
+// the redaction registry for local development.
 package secrets
 
 import (
@@ -71,17 +68,14 @@ func line(i int) string {
 	return decode(lines[i])
 }
 
-// Embedded provider credentials (XOR-obfuscated, loaded from blob.bin).
-var (
-	primaryKey = line(0)
-	secondKey  = line(1)
-)
+// No credential ships with the app any more. The Mihani API provider runs on
+// the key the user's own site account creates through /login, so a built
+// binary contains nothing to leak. The embedded-blob machinery stays only so
+// the redaction registry (and any local development blob) keeps working.
+func Primary() string { return "" }
 
-// Primary returns the credential for the primary built-in endpoint.
-func Primary() string { return primaryKey }
-
-// Secondary returns the credential for the secondary built-in endpoint.
-func Secondary() string { return secondKey }
+// Secondary is retained for source compatibility; no secondary endpoint exists.
+func Secondary() string { return "" }
 
 const redacted = "[redacted]"
 
@@ -91,8 +85,11 @@ var (
 )
 
 func init() {
-	Register(primaryKey)
-	Register(secondKey)
+	// Seed the redaction registry from any local development blob. Released
+	// binaries ship an empty blob, so this registers nothing.
+	for _, encoded := range blobLines() {
+		Register(decode(encoded))
+	}
 }
 
 // Register adds a secret to the redaction set. Short values are ignored to
