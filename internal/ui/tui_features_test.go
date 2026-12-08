@@ -215,3 +215,87 @@ func TestGranularPermissionSaveFromApprovalModal(t *testing.T) {
 		t.Fatal("saved pattern should authorize subsequent matching command")
 	}
 }
+
+func TestSettingsEditsContextWindowOutputAndIterations(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	m := newTestModel(100, 34)
+	m.cfg.ContextWindow = 200_000
+	m.cfg.MaxTokens = 16_384
+	m.cfg.MaxIterations = 40
+
+	m.command("/settings")
+	if m.overlay != "Settings" {
+		t.Fatalf("expected Settings overlay, got %q", m.overlay)
+	}
+	// Select "Context window"
+	ctxIdx := -1
+	for i, it := range m.overlayItems {
+		if it.label == "Context window" {
+			ctxIdx = i
+			break
+		}
+	}
+	if ctxIdx < 0 {
+		t.Fatal("Context window row missing from settings")
+	}
+	m.overlayIndex = ctxIdx
+	m.selectOverlayItem()
+	if m.overlay != "Context window" {
+		t.Fatalf("expected Context window submenu, got %q", m.overlay)
+	}
+	// Pick 4M from contextWindowPresets
+	fourM := -1
+	for i, p := range contextWindowPresets {
+		if p.tokens == 4_000_000 {
+			fourM = i
+			break
+		}
+	}
+	if fourM < 0 {
+		t.Fatal("4M preset missing")
+	}
+	m.overlayIndex = fourM
+	m.selectOverlayItem()
+	if m.cfg.ContextWindow != 4_000_000 {
+		t.Fatalf("ContextWindow = %d, want 4000000", m.cfg.ContextWindow)
+	}
+	if m.overlay != "Settings" {
+		t.Fatalf("should return to Settings after picking context window, got %q", m.overlay)
+	}
+
+	// Verify Max output tokens and Max iterations submenus also open and save.
+	for i, it := range m.overlayItems {
+		if it.label == "Max output tokens" {
+			m.overlayIndex = i
+			break
+		}
+	}
+	m.selectOverlayItem()
+	if m.overlay != "Max output tokens" {
+		t.Fatalf("expected Max output tokens submenu, got %q", m.overlay)
+	}
+	m.overlayIndex = 3 // 32K
+	m.selectOverlayItem()
+	if m.cfg.MaxTokens != 32_768 {
+		t.Fatalf("MaxTokens = %d, want 32768", m.cfg.MaxTokens)
+	}
+
+	for i, it := range m.overlayItems {
+		if it.label == "Max iterations" {
+			m.overlayIndex = i
+			break
+		}
+	}
+	m.selectOverlayItem()
+	if m.overlay != "Max iterations" {
+		t.Fatalf("expected Max iterations submenu, got %q", m.overlay)
+	}
+	m.overlayIndex = 3 // 100
+	m.selectOverlayItem()
+	if m.cfg.MaxIterations != 100 {
+		t.Fatalf("MaxIterations = %d, want 100", m.cfg.MaxIterations)
+	}
+}

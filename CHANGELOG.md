@@ -2,6 +2,11 @@
 
 All notable changes to Mihani Code are documented here.
 
+## v1.1.2
+
+### Fixed
+- **Editable Context window, Max output tokens, and Max iterations in `/settings`.** Pressing Enter on `Context window`, `Max output tokens`, or `Max iterations` inside `/settings` now opens a preset selector (32K–4M context window, 4K–128K max output, 20–200 tool iterations), saves the choice to `config.json`, updates the active agent and status bar immediately, and returns to `/settings` instead of closing the menu.
+
 ## v1.1.1
 
 ### Fixed

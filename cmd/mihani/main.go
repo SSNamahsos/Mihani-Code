@@ -14,7 +14,7 @@ import (
 )
 
 // version is overridden at build time with -ldflags "-X main.version=..."
-var version = "v1.1.1"
+var version = "v1.1.2"
 
 func main() {
 	var (

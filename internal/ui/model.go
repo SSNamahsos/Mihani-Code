@@ -1381,6 +1381,7 @@ func (m *Model) syncAgentCfg() {
 		return
 	}
 	m.agent.Cfg = m.cfg
+	m.agent.MaxIterations = m.cfg.MaxIterations
 }
 
 // toggleMihaniMode flips the no-interruptions mode, persists the choice, and
