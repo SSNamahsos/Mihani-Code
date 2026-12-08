@@ -22,12 +22,13 @@ func TestHomeMenuClickQuits(t *testing.T) {
 	m.view.Height = 30
 	view := m.welcome()
 	plain := stripANSI(view)
-	for _, want := range []string{"Mihani Code", "v1.0.0", "New session", "Resume session", "Changelog", "Quit", "ctrl+n", "ctrl+q"} {
+	for _, want := range []string{"Mihani Code", "v1.0.0", "Sign in to Mihani", "New session", "Resume session", "Changelog", "Quit", "ctrl+n", "ctrl+q"} {
 		if !strings.Contains(plain, want) {
 			t.Fatalf("home missing %q\n%s", want, plain)
 		}
 	}
-	if len(m.homeHits) != 4 {
+	// Signed out, the card also offers "Sign in to Mihani" above the usual rows.
+	if len(m.homeHits) != 5 {
 		t.Fatalf("home hits = %+v", m.homeHits)
 	}
 	var hit homeHit

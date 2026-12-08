@@ -9,7 +9,6 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/SSNamahsos/Mihani-Code/internal/agent"
-	"github.com/SSNamahsos/Mihani-Code/internal/usage"
 )
 
 const maxComposerLines = 8
@@ -19,8 +18,12 @@ func (m *Model) relayout() {
 	if m.width == 0 || m.height == 0 {
 		return
 	}
-	m.view.Width = maxInt(20, m.width-3)
-	m.view.Height = maxInt(3, m.height-1-m.composerHeight()-1-m.paletteHeight())
+	sideW := 0
+	if m.showSidebar() {
+		sideW = sidebarWidth
+	}
+	m.view.Width = maxInt(20, m.width-3-sideW)
+	m.view.Height = maxInt(3, m.height-1-m.composerHeight()-1-m.paletteHeight()-m.atPickerHeight())
 	if m.updateOpen {
 		w := m.updateBoxWidth() - 6
 		if w < 20 {
@@ -115,10 +118,14 @@ func (m *Model) viewInner() string {
 	switch {
 	case m.connectOpen:
 		return m.connectView()
+	case m.loginOpen:
+		return m.loginView()
 	case m.keyEditOpen:
 		return m.keyEditorView()
 	case m.updateOpen:
 		return m.updateView()
+	case m.diffOpen:
+		return m.diffView()
 	case m.overlay != "":
 		return m.overlayView()
 	case m.pendingApproval != nil:
@@ -138,6 +145,9 @@ func (m *Model) viewInner() string {
 	if m.showCommands() {
 		b.WriteString(m.commandPalette())
 		b.WriteString("\n")
+	} else if m.showAtPicker() {
+		b.WriteString(m.atPickerView())
+		b.WriteString("\n")
 	}
 	b.WriteString(m.composerBox())
 	b.WriteString("\n")
@@ -148,10 +158,13 @@ func (m *Model) viewInner() string {
 func (m *Model) transcriptView() string {
 	body := m.view.View()
 	bar := m.scrollBar()
-	if bar == "" {
-		return body
+	if bar != "" {
+		body = lipgloss.JoinHorizontal(lipgloss.Top, body, bar)
 	}
-	return lipgloss.JoinHorizontal(lipgloss.Top, body, bar)
+	if m.showSidebar() {
+		body = lipgloss.JoinHorizontal(lipgloss.Top, body, m.sidebarView())
+	}
+	return body
 }
 
 func (m *Model) scrollBar() string {
@@ -356,7 +369,7 @@ func (m *Model) statusRow() string {
 			return strings.Repeat(" ", maxInt(1, m.width-lipgloss.Width(rightID))) + rightID
 		}
 		left = lipgloss.NewStyle().Foreground(colFaint).
-			Render("drag or right-click copies · ↑↓ scroll · esc stop")
+			Render("ctrl+b sidebar · ctrl+o expand · @ files · esc stop")
 	}
 	window := m.cfg.ContextWindow
 	if window <= 0 {
@@ -381,29 +394,28 @@ func (m *Model) statusRow() string {
 	)
 }
 
-// spendLabel renders the live daily budget meter for the active provider.
-// It appears only while using built-in Mihani endpoints — custom providers
-// are not subject to the shared credit cap. Personal-key turns meter in cyan
-// without a cap since it is the user's own quota.
+// spendLabel renders the live usage meter for the status bar. For the Mihani
+// provider it shows the plan's weekly quota, refreshed from the site after
+// each turn; user-added providers show their locally tracked spend.
 func (m *Model) spendLabel() string {
-	budget := m.cfg.BudgetEnforced(m.cfg.CurrentProvider)
-	if budget <= 0 {
+	if m.cfg.IsBuiltinProvider(m.cfg.CurrentProvider) {
+		if !m.cfg.SignedIn() {
+			return lipgloss.NewStyle().Foreground(colAmber).Render("not signed in · /login")
+		}
+		if label := m.quotaLabel(); label != "" {
+			return label
+		}
+		if plan := m.planName; plan != "" {
+			return lipgloss.NewStyle().Foreground(colDim).Render(strings.ToLower(plan))
+		}
+		// A key carried over from an older release has no account attached, so
+		// there is no plan or quota to show — say it is signed in, not "free".
+		return lipgloss.NewStyle().Foreground(colDim).Render("signed in · /login for usage")
+	}
+	if m.spend <= 0 {
 		return ""
 	}
-	if m.keyKind == usage.Personal {
-		return lipgloss.NewStyle().Foreground(colCyan).
-			Render(fmt.Sprintf("$%.2f personal", m.personalSpend))
-	}
-	style := lipgloss.NewStyle()
-	switch {
-	case m.spend >= budget:
-		style = style.Foreground(colRed).Bold(true)
-	case m.spend >= budget*0.8:
-		style = style.Foreground(colAmber)
-	default:
-		style = style.Foreground(colGreen)
-	}
-	return style.Render(fmt.Sprintf("$%.2f/$%.2f", m.spend, budget))
+	return lipgloss.NewStyle().Foreground(colDim).Render(fmt.Sprintf("$%.2f tracked", m.spend))
 }
 
 func stripANSI(s string) string {

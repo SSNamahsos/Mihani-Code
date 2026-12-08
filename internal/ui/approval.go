@@ -52,8 +52,11 @@ func (m *Model) approvalHints() string {
 		hint("y", "approve once", colGreen),
 		hint("n", "deny", colRed),
 		hint("a", "always allow", colAmber),
-		hint("esc", "deny", colRed),
 	}
+	if m.approvalPattern != "" {
+		parts = append(parts, hint("p", "save rule: "+m.approvalPattern, colCyan))
+	}
+	parts = append(parts, hint("esc", "deny", colRed))
 	return strings.Join(parts, "   ")
 }
 

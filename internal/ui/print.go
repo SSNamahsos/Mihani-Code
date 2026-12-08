@@ -21,23 +21,18 @@ func RunPrint(cfg config.Config, prompt string) error {
 	if err != nil {
 		return err
 	}
-	kind := ""
-	if budget := cfg.BudgetEnforced(cfg.CurrentProvider); budget > 0 {
-		spend := usage.WindowSumFor(cfg.CurrentProvider, usage.Embedded)
-		if spend >= budget {
-			if p := cfg.Providers[cfg.CurrentProvider]; p.PersonalKey != "" {
-				kind = usage.Personal
-				fmt.Fprintln(os.Stderr, "· shared limit reached — using your personal API key")
-				eff := cfg
-				eff.Providers = map[string]config.Provider{cfg.CurrentProvider: p}
-				p.APIKey = p.PersonalKey
-				eff.Providers[cfg.CurrentProvider] = p
-				cfg = eff
-			} else {
-				return fmt.Errorf("Mihani daily limit reached: $%.2f of $%.2f used in the last 24h", spend, budget)
-			}
+	// The Mihani provider runs on the signed-in account's API key; there is no
+	// shared embedded key or local budget any more. Say so clearly in headless
+	// mode instead of failing later with an opaque 401.
+	if cfg.IsBuiltinProvider(cfg.CurrentProvider) {
+		if !cfg.SignedIn() {
+			return fmt.Errorf("the Mihani provider needs a signed-in account — run `mihani` and use /login first (Plus or higher includes API access)")
+		}
+		if !cfg.PlanAllowsAPI() {
+			return fmt.Errorf("your Mihani plan (%s) does not include API access — upgrade to Plus or higher, then run /login again", cfg.PlanName())
 		}
 	}
+	kind := usage.Personal
 	a := &agent.Agent{Cfg: cfg, Root: root}
 	a.MaxIterations = cfg.MaxIterations
 
@@ -61,11 +56,15 @@ func RunPrint(cfg config.Config, prompt string) error {
 			a.TrimHistory(before)
 		}
 		lastErr = a.Send(ctx, prompt, "build",
-			func(name string, _ map[string]any) bool {
+			func(name string, input map[string]any) bool {
 				if cfg.MihaniMode || cfg.AutoConfirm {
 					return true
 				}
-				if cfg.Permissions["shell"] == "allow" && tools.Normalize(name) == tools.ToolBash {
+				canon := tools.Normalize(name)
+				if cfg.Permissions["shell"] == "allow" && canon == tools.ToolBash {
+					return true
+				}
+				if cfg.AllowsTool(canon, input) {
 					return true
 				}
 				return !tools.Lookup(name).Dangerous
@@ -113,15 +112,9 @@ func RunPrint(cfg config.Config, prompt string) error {
 	return lastErr
 }
 
-// keyKindOf attributes billing to the right credential bucket: custom
-// providers are personal by definition, everything else follows the
-// failover decision made at startup.
+// keyKindOf attributes local usage tracking. Every provider now runs on the
+// user's own credentials (the Mihani account key, or a key they added), so all
+// usage is personal.
 func keyKindOf(cfg config.Config, fallback string) string {
-	if fallback == usage.Personal {
-		return usage.Personal
-	}
-	if !cfg.IsBuiltinProvider(cfg.CurrentProvider) {
-		return usage.Personal
-	}
-	return usage.Embedded
+	return usage.Personal
 }

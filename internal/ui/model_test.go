@@ -19,6 +19,7 @@ import (
 
 	"github.com/SSNamahsos/Mihani-Code/internal/agent"
 	"github.com/SSNamahsos/Mihani-Code/internal/config"
+	"github.com/SSNamahsos/Mihani-Code/internal/mihaniapi"
 	"github.com/SSNamahsos/Mihani-Code/internal/session"
 	"github.com/SSNamahsos/Mihani-Code/internal/usage"
 )
@@ -309,41 +310,37 @@ func TestProviderDisplayNeverLeaksEndpointNames(t *testing.T) {
 			t.Fatalf("providerDisplay(%q) leaked an endpoint name: %q", stored, got)
 		}
 	}
-	if got := m.providerDisplay("hcnsec"); got != "Mihani Cloud" {
-		t.Fatalf("legacy id should map to its label, got %q", got)
+	if got := m.providerDisplay("hcnsec"); got != "Mihani API" {
+		t.Fatalf("legacy id should map to the Mihani provider label, got %q", got)
 	}
 	if got := m.providerDisplay("custom-thing"); got != "Mihani Code" {
 		t.Fatalf("unknown providers must stay neutral, got %q", got)
 	}
 }
 
-// The budget block must not name the upstream provider.
-func TestBudgetMessageIsNeutral(t *testing.T) {
+// The gate message must never leak an endpoint or upstream identity.
+func TestGateMessageIsNeutral(t *testing.T) {
 	isolatedUsageHome(t)
-	usage.Add(usage.Entry{Provider: config.BuiltinPrimary, CostUSD: 10.00, Time: time.Now()})
 	m := Model{
-		cfg:             config.Config{CurrentProvider: config.BuiltinPrimary, BudgetUSD: 10},
+		cfg:             config.Config{CurrentProvider: config.BuiltinPrimary},
 		activeAssistant: -1,
 		activeTool:      -1,
 	}
-	m.refreshSpend()
 	msg := m.budgetBlock()
 	if msg == "" {
-		t.Fatal("expected a limit message at the cap")
+		t.Fatal("expected the sign-in gate")
 	}
 	lower := strings.ToLower(msg)
-	if strings.Contains(lower, "hcnsec") || strings.Contains(lower, "seekai") {
-		t.Fatalf("limit message leaks provider identity: %q", msg)
-	}
-	if !strings.Contains(lower, "daily limit") {
-		t.Fatalf("unexpected limit message: %q", msg)
+	for _, bad := range []string{"hcnsec", "seekai", "workers.dev", "mihani-gw"} {
+		if strings.Contains(lower, bad) {
+			t.Fatalf("gate message leaks endpoint identity: %q", msg)
+		}
 	}
 }
 
 func defaultsForTest() map[string]config.Provider {
 	return map[string]config.Provider{
-		config.BuiltinPrimary:   {Label: "Mihani Cloud", Type: "openai"},
-		config.BuiltinSecondary: {Label: "Mihani Pro", Type: "openai"},
+		config.BuiltinPrimary: {Label: "Mihani API", Type: "openai"},
 	}
 }
 
@@ -442,8 +439,7 @@ func taggedUI(name, cmd string) string {
 func TestFocusActionsRevertAndFork(t *testing.T) {
 	isolatedUsageHome(t)
 	m := newTestModel(100, 40)
-	m.cfg = config.Config{CurrentProvider: config.BuiltinPrimary, BudgetUSD: -1,
-		Providers: map[string]config.Provider{config.BuiltinPrimary: {Type: "openai", BaseURL: "http://127.0.0.1:1/v1"}}}
+	m.cfg = signedInTestCfg()
 	m.sessionID = session.NewID()
 
 	send := func(prompt string) {
@@ -783,9 +779,10 @@ func TestReconnectCounterRestartsAfterLiveProgress(t *testing.T) {
 			// happens AFTER the provider already produced output.
 			w.Header().Set("Content-Type", "text/event-stream")
 			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"part\"}}]}\n\n"))
+			// The stream DIES mid tool-call: no finish_reason, no [DONE], so
+			// the partial arguments cannot be trusted. That is the retriable
+			// truncation the reconnect loop exists for.
 			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"bash\",\"arguments\":\"{\\\"command\\\":\"}}]}}]}\n\n"))
-			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n"))
-			_, _ = w.Write([]byte("data: [DONE]\n\n"))
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -1020,7 +1017,7 @@ func TestEnterClampsStalePaletteIndex(t *testing.T) {
 
 func TestCtrlYCopiesLastReplyWithToast(t *testing.T) {
 	m := newTestModel(100, 40)
-	m.toastTTL = 50 * time.Millisecond
+	m.toastTTL = 250 * time.Millisecond
 	m.appendBlock(&block{kind: blockUser, content: "question"})
 	m.appendBlock(&block{kind: blockAssistant, content: "the answer text", finalized: true})
 
@@ -1041,7 +1038,7 @@ func TestCtrlYCopiesLastReplyWithToast(t *testing.T) {
 	}
 
 	// Once expired, the toast clears and the tick loop stops.
-	time.Sleep(60 * time.Millisecond)
+	time.Sleep(280 * time.Millisecond)
 	next, tickCmd := m.Update(tickMsg(time.Now()))
 	_ = next
 	if tickCmd != nil {
@@ -1080,6 +1077,22 @@ func TestApprovalAnswerRepliesExactlyOnce(t *testing.T) {
 	}
 }
 
+// signedInTestCfg is a Mihani provider with a paid account and an account
+// key, matching what /login produces. Tests that exercise a real turn use it.
+func signedInTestCfg() config.Config {
+	return config.Config{
+		CurrentProvider: config.BuiltinPrimary,
+		CurrentModel:    config.DefaultModel,
+		Providers: map[string]config.Provider{config.BuiltinPrimary: {
+			Label:       "Mihani API",
+			Type:        "openai",
+			BaseURL:     "http://127.0.0.1:1/v1",
+			PersonalKey: "mc-test-account-key-123456",
+			Account:     &config.Account{Email: "test@gmail.com", Plan: "plus"},
+		}},
+	}
+}
+
 func isolatedUsageHome(t *testing.T) {
 	t.Helper()
 	t.Setenv("USERPROFILE", t.TempDir())
@@ -1088,14 +1101,15 @@ func isolatedUsageHome(t *testing.T) {
 	t.Cleanup(func() { usage.Reset() })
 }
 
-// A custom /connect provider must bypass the shared credit cap entirely.
-func TestBudgetDoesNotGateCustomProviders(t *testing.T) {
+// A custom /connect provider runs on the user's own credentials and is never
+// gated locally.
+func TestCustomProviderIsNeverGated(t *testing.T) {
 	isolatedUsageHome(t)
 	usage.Add(usage.Entry{Provider: "my-own", CostUSD: 99.00, Time: time.Now()})
 
 	m := Model{
 		cfg: config.Config{
-			CurrentProvider: "my-own", CurrentModel: "whatever", BudgetUSD: 10,
+			CurrentProvider: "my-own", CurrentModel: "whatever",
 			Providers: map[string]config.Provider{"my-own": {Type: "openai", BaseURL: "http://127.0.0.1:1/v1"}},
 		},
 		input:           newInput(""),
@@ -1109,29 +1123,91 @@ func TestBudgetDoesNotGateCustomProviders(t *testing.T) {
 	m.refreshSpend()
 
 	if msg := m.budgetBlock(); msg != "" {
-		t.Fatalf("custom provider should never be capped, got %q", msg)
+		t.Fatalf("custom provider should never be gated, got %q", msg)
 	}
-	if label := m.spendLabel(); label != "" {
-		t.Fatalf("spend meter should hide for custom providers, got %q", label)
+	if label := m.spendLabel(); strings.Contains(label, "/") || strings.Contains(label, "weekly") {
+		t.Fatalf("custom providers must show tracked spend, never a quota: %q", label)
 	}
 	if cmd := m.startTurn("hello"); cmd == nil {
-		t.Fatal("turn on custom provider should start even far over the built-in budget")
+		t.Fatal("a turn on a custom provider must start")
 	}
 	m.cancel()
 }
 
-// When the shared cap is exhausted and a personal key exists, the next turn
-// silently fails over to it instead of blocking — and billing flips buckets.
-func TestPersonalKeyAutoFailover(t *testing.T) {
+// The Mihani provider needs a signed-in account: without one the turn is
+// blocked with an actionable message instead of failing with a 401 later.
+func TestMihaniRequiresSignIn(t *testing.T) {
 	isolatedUsageHome(t)
-	usage.Add(usage.Entry{Provider: config.BuiltinPrimary, CostUSD: 10.00, Time: time.Now()})
-
 	m := Model{
 		cfg: config.Config{
-			CurrentProvider: config.BuiltinPrimary, CurrentModel: "glm-5.3", BudgetUSD: 10,
+			CurrentProvider: config.BuiltinPrimary, CurrentModel: config.DefaultModel,
 			Providers: map[string]config.Provider{config.BuiltinPrimary: {
-				Type: "openai", BaseURL: "http://127.0.0.1:1/v1",
-				PersonalKey: "sk-personal-fallback-9876",
+				Label: "Mihani API", Type: "openai", BaseURL: "http://127.0.0.1:1/v1",
+			}},
+		},
+		input:           newInput(""),
+		activeAssistant: -1,
+		activeTool:      -1,
+		view:            viewport.New(80, 20),
+		width:           100,
+		height:          40,
+	}
+	msg := m.budgetBlock()
+	if msg == "" {
+		t.Fatal("expected the sign-in gate")
+	}
+	if !strings.Contains(msg, "/login") {
+		t.Fatalf("the gate should point at /login: %q", msg)
+	}
+	if cmd := m.startTurn("hello"); cmd != nil || m.busy {
+		t.Fatal("turn must stay blocked while signed out")
+	}
+	if label := m.spendLabel(); !strings.Contains(label, "/login") {
+		t.Fatalf("status bar should prompt for sign-in, got %q", label)
+	}
+}
+
+// A free plan cannot use the API: the gate explains the upgrade path.
+func TestFreePlanIsGated(t *testing.T) {
+	isolatedUsageHome(t)
+	m := Model{
+		cfg: config.Config{
+			CurrentProvider: config.BuiltinPrimary, CurrentModel: config.DefaultModel,
+			Providers: map[string]config.Provider{config.BuiltinPrimary: {
+				Label: "Mihani API", Type: "openai", BaseURL: "http://127.0.0.1:1/v1",
+				PersonalKey: "mc-free-plan-key-123456",
+				Account:     &config.Account{Email: "f@gmail.com", Plan: "free"},
+			}},
+		},
+		input:           newInput(""),
+		activeAssistant: -1,
+		activeTool:      -1,
+		view:            viewport.New(80, 20),
+		width:           100,
+		height:          40,
+	}
+	msg := m.budgetBlock()
+	if msg == "" {
+		t.Fatal("a free plan must be gated")
+	}
+	if !strings.Contains(strings.ToLower(msg), "plus") {
+		t.Fatalf("the gate should name the upgrade path: %q", msg)
+	}
+	if cmd := m.startTurn("hello"); cmd != nil || m.busy {
+		t.Fatal("turn must stay blocked on a free plan")
+	}
+}
+
+// A paid plan runs the turn on the account key, and the agent gets it alone.
+func TestPaidPlanTurnUsesAccountKey(t *testing.T) {
+	isolatedUsageHome(t)
+	m := Model{
+		cfg: config.Config{
+			CurrentProvider: config.BuiltinPrimary, CurrentModel: config.DefaultModel,
+			Providers: map[string]config.Provider{config.BuiltinPrimary: {
+				Label: "Mihani API", Type: "openai", BaseURL: "http://127.0.0.1:1/v1",
+				PersonalKey: "mc-plus-plan-key-123456",
+				Account:     &config.Account{Email: "p@gmail.com", Plan: "plus"},
 			}},
 		},
 		input:           newInput(""),
@@ -1142,57 +1218,19 @@ func TestPersonalKeyAutoFailover(t *testing.T) {
 		height:          40,
 		agent:           &agent.Agent{},
 	}
-	m.refreshSpend()
-
 	if msg := m.budgetBlock(); msg != "" {
-		t.Fatalf("personal key should prevent the hard block, got %q", msg)
+		t.Fatalf("a Plus account must not be gated, got %q", msg)
 	}
 	cmd := m.startTurn("hello")
 	if cmd == nil || !m.busy {
-		t.Fatal("failover turn should start")
-	}
-	if m.keyKind != usage.Personal {
-		t.Fatalf("key kind not switched: %q", m.keyKind)
+		t.Fatal("the turn should start")
 	}
 	got := m.agent.Cfg.Providers[config.BuiltinPrimary].APIKey
-	if got != "sk-personal-fallback-9876" {
-		t.Fatalf("agent not using personal key: %q", got)
-	}
-	if label := m.spendLabel(); !strings.Contains(label, "personal") {
-		t.Fatalf("meter should show personal bucket mid-turn: %q", label)
+	if got != "mc-plus-plan-key-123456" {
+		t.Fatalf("the agent must use the account key, got %q", got)
 	}
 	m.cancel()
 	m.finishTurn(resultMsg{})
-	if m.keyKind != "" {
-		t.Fatalf("kind must reset after the turn, got %q", m.keyKind)
-	}
-}
-
-// Without a stored personal key the cap still blocks with guidance.
-func TestCapStillBlocksWithoutPersonalKey(t *testing.T) {
-	isolatedUsageHome(t)
-	usage.Add(usage.Entry{Provider: config.BuiltinPrimary, CostUSD: 11.00, Time: time.Now()})
-
-	m := Model{
-		cfg: config.Config{
-			CurrentProvider: config.BuiltinPrimary, CurrentModel: "glm-5.3", BudgetUSD: 10,
-			Providers: map[string]config.Provider{config.BuiltinPrimary: {Type: "openai"}},
-		},
-		input:           newInput(""),
-		activeAssistant: -1,
-		activeTool:      -1,
-		view:            viewport.New(80, 20),
-		width:           100,
-		height:          40,
-	}
-	m.refreshSpend()
-
-	if msg := m.budgetBlock(); msg == "" {
-		t.Fatal("expected the hard block without a personal key")
-	}
-	if cmd := m.startTurn("hello"); cmd != nil || m.busy {
-		t.Fatal("turn must stay blocked")
-	}
 }
 
 // The composer must grow for soft-wrapped overflow, not only for newlines,
@@ -1372,14 +1410,11 @@ func mustCwd(t *testing.T) string {
 	return dir
 }
 
-// The daily cap must refuse to start new turns once the rolling 24h spend
-// reaches the budget for the active provider.
-func TestBudgetBlocksNewTurns(t *testing.T) {
+// The sign-in gate refuses to start turns and explains why.
+func TestSignInGateBlocksNewTurns(t *testing.T) {
 	isolatedUsageHome(t)
-	usage.Add(usage.Entry{Provider: config.BuiltinPrimary, CostUSD: 10.00, Time: time.Now()})
-
 	m := Model{
-		cfg:             config.Config{CurrentProvider: config.BuiltinPrimary, CurrentModel: "glm-5.3", BudgetUSD: 10},
+		cfg:             config.Config{CurrentProvider: config.BuiltinPrimary, CurrentModel: config.DefaultModel},
 		input:           newInput(""),
 		activeAssistant: -1,
 		activeTool:      -1,
@@ -1387,30 +1422,25 @@ func TestBudgetBlocksNewTurns(t *testing.T) {
 		width:           100,
 		height:          40,
 	}
-	m.refreshSpend()
 
 	cmd := m.startTurn("hello")
 	if cmd != nil {
-		t.Fatal("turn should be blocked at the cap")
+		t.Fatal("turn should be blocked while signed out")
 	}
 	if m.busy {
-		t.Fatal("busy flag set despite budget block")
+		t.Fatal("busy flag set despite the gate")
 	}
 	last := m.blocks[len(m.blocks)-1]
-	if last.kind != blockError || !strings.Contains(last.content, "daily limit") {
-		t.Fatalf("expected a limit error block, got %#v", last)
+	if last.kind != blockError || !strings.Contains(last.content, "/login") {
+		t.Fatalf("expected a sign-in error block, got %#v", last)
 	}
 }
 
-func TestBudgetAllowsUnderCap(t *testing.T) {
+// A signed-in paid account lets the turn start and wires the cancel func.
+func TestSignedInTurnStarts(t *testing.T) {
 	isolatedUsageHome(t)
-	usage.Add(usage.Entry{Provider: config.BuiltinPrimary, CostUSD: 0.50, Time: time.Now()})
-
 	m := Model{
-		cfg: config.Config{
-			CurrentProvider: config.BuiltinPrimary, CurrentModel: "glm-5.3", BudgetUSD: 10,
-			Providers: map[string]config.Provider{config.BuiltinPrimary: {Type: "openai", BaseURL: "http://127.0.0.1:1/v1"}},
-		},
+		cfg:             signedInTestCfg(),
 		input:           newInput(""),
 		activeAssistant: -1,
 		activeTool:      -1,
@@ -1419,14 +1449,13 @@ func TestBudgetAllowsUnderCap(t *testing.T) {
 		height:          40,
 		agent:           &agent.Agent{},
 	}
-	m.refreshSpend()
 
 	cmd := m.startTurn("hello")
 	if cmd == nil {
-		t.Fatal("turn under the cap should be allowed")
+		t.Fatal("a signed-in turn should be allowed")
 	}
 	if !m.busy {
-		t.Fatal("turn under the cap should mark the model busy")
+		t.Fatal("turn should mark the model busy")
 	}
 	if m.cancel == nil {
 		t.Fatal("cancel func not wired for running turn")
@@ -1438,7 +1467,7 @@ func TestBudgetAllowsUnderCap(t *testing.T) {
 func TestUsageEventRecordsSpend(t *testing.T) {
 	isolatedUsageHome(t)
 	m := Model{
-		cfg:             config.Config{CurrentProvider: config.BuiltinSecondary, CurrentModel: "claude-opus-5", BudgetUSD: 10},
+		cfg:             signedInTestCfg(),
 		activeAssistant: -1,
 		activeTool:      -1,
 		view:            viewport.New(80, 20),
@@ -1447,16 +1476,20 @@ func TestUsageEventRecordsSpend(t *testing.T) {
 	}
 	m.handle(agent.Event{Kind: "usage", Tokens: 1500, InputTok: 1000, OutputTok: 500, CostUSD: 0.42})
 	m.handle(agent.Event{Kind: "usage", Tokens: 3000, InputTok: 2000, OutputTok: 1000, CostUSD: 0.58})
-	if got := usage.WindowSum(config.BuiltinSecondary); math.Abs(got-1.00) > 1e-9 {
+	if got := usage.WindowSum(config.BuiltinPrimary); math.Abs(got-1.00) > 1e-9 {
 		t.Fatalf("recorded spend = %v, want 1.00", got)
 	}
 	if m.spend < 1.00-1e-9 {
 		t.Fatalf("cached spend not refreshed: %v", m.spend)
 	}
 
+	// The status-bar meter now reports the plan quota rather than a local USD
+	// cap; with a known quota it must show the weekly percentage.
+	m.quota = mihaniapi.Quota{Used: 500000, Limit: 1500000}
+	m.quotaKnown = true
 	label := m.spendLabel()
-	if !strings.Contains(label, "$1.00/$10.00") {
-		t.Fatalf("spend label missing totals: %q", label)
+	if !strings.Contains(label, "weekly") {
+		t.Fatalf("quota meter missing: %q", label)
 	}
 }
 

@@ -1,0 +1,225 @@
+package ui
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/charmbracelet/lipgloss"
+	"github.com/muesli/reflow/truncate"
+
+	customcmds "github.com/SSNamahsos/Mihani-Code/internal/commands"
+	"github.com/SSNamahsos/Mihani-Code/internal/mcp"
+	"github.com/SSNamahsos/Mihani-Code/internal/skills"
+	"github.com/SSNamahsos/Mihani-Code/internal/tools"
+)
+
+const (
+	sidebarWidth        = 32
+	sidebarAutoMinWidth = 110
+	sidebarHardMinWidth = 88
+)
+
+// showSidebar reports whether the collapsible right sidebar is visible.
+// It stays hidden on the home card (keeping the welcome screen clean) and
+// auto-opens in active sessions on wide terminals unless toggled off via Ctrl+B.
+func (m *Model) showSidebar() bool {
+	if m.width < sidebarHardMinWidth || m.onHome() {
+		return false
+	}
+	if m.sidebarUserToggled {
+		return m.sidebarOpen
+	}
+	return m.width >= sidebarAutoMinWidth
+}
+
+func (m *Model) toggleSidebar() {
+	next := !m.showSidebar()
+	if next && m.width < sidebarHardMinWidth {
+		m.notify(fmt.Sprintf("terminal too narrow for sidebar (need %d+ cols)", sidebarHardMinWidth))
+		return
+	}
+	m.sidebarUserToggled = true
+	m.sidebarOpen = next
+	m.relayout()
+	if next {
+		m.notify("Sidebar opened (ctrl+b to hide)")
+	} else {
+		m.notify("Sidebar hidden (ctrl+b to show)")
+	}
+}
+
+// recordFileChange updates the session's modified-files tracker from a
+// completed file tool event so both the sidebar and /diff stay live.
+func (m *Model) recordFileChange(ch tools.FileChange) {
+	if ch.Path == "" {
+		return
+	}
+	if m.sessionChanges == nil {
+		m.sessionChanges = map[string]tools.FileChange{}
+	}
+	if prev, exists := m.sessionChanges[ch.Path]; exists {
+		prev.Added += ch.Added
+		prev.Removed += ch.Removed
+		if ch.Deleted {
+			prev.Deleted = true
+		}
+		if ch.Diff != "" {
+			prev.Diff = ch.Diff
+		}
+		m.sessionChanges[ch.Path] = prev
+		return
+	}
+	m.sessionChanges[ch.Path] = ch
+	m.changeOrder = append(m.changeOrder, ch.Path)
+}
+
+func (m *Model) sidebarView() string {
+	h := m.view.Height
+	if h <= 0 {
+		return ""
+	}
+	innerW := sidebarWidth - 3 // left border + 2 padding cols
+	if innerW < 16 {
+		innerW = 16
+	}
+
+	section := func(title string) string {
+		return lipgloss.NewStyle().Bold(true).Foreground(colAccent).Render(title)
+	}
+	dim := lipgloss.NewStyle().Foreground(colDim)
+	faint := lipgloss.NewStyle().Foreground(colFaint)
+	bright := lipgloss.NewStyle().Foreground(colText)
+
+	var lines []string
+
+	// 1. Session & Model
+	lines = append(lines, section("SESSION"))
+	lines = append(lines, bright.Render(truncate.String(m.cfg.CurrentModel, uint(innerW))))
+	mode := currentMode(m.modeIndex)
+	modeLine := mode.name
+	if m.mihaniMode {
+		modeLine += " · ⚡ MIHANI"
+	}
+	lines = append(lines, dim.Render(truncate.String(modeLine+" · "+shortID(m.sessionID), uint(innerW))))
+
+	// 2. Context window
+	window := m.cfg.ContextWindow
+	if window <= 0 {
+		window = 200_000
+	}
+	pct := float64(m.tokens) / float64(window) * 100
+	lines = append(lines, "")
+	lines = append(lines, section("CONTEXT"))
+	lines = append(lines, contextBar(pct)+" "+dim.Render(fmt.Sprintf("%.0f%%", pct)))
+	lines = append(lines, faint.Render(fmt.Sprintf("%sk / %sk tokens", formatK(m.tokens), formatK(window))))
+
+	// 3. Modified files
+	lines = append(lines, "")
+	totalAdd, totalDel := 0, 0
+	for _, p := range m.changeOrder {
+		if ch, ok := m.sessionChanges[p]; ok {
+			totalAdd += ch.Added
+			totalDel += ch.Removed
+		}
+	}
+	if len(m.changeOrder) > 0 {
+		stat := lipgloss.NewStyle().Foreground(colGreen).Render(fmt.Sprintf("+%d", totalAdd)) + " " +
+			lipgloss.NewStyle().Foreground(colRed).Render(fmt.Sprintf("-%d", totalDel))
+		lines = append(lines, section(fmt.Sprintf("FILES (%d)", len(m.changeOrder)))+"  "+stat)
+		maxShow := 6
+		start := 0
+		if len(m.changeOrder) > maxShow {
+			start = len(m.changeOrder) - maxShow
+		}
+		for _, p := range m.changeOrder[start:] {
+			ch := m.sessionChanges[p]
+			badge := lipgloss.NewStyle().Foreground(colGreen).Render(fmt.Sprintf("+%d", ch.Added)) +
+				lipgloss.NewStyle().Foreground(colRed).Render(fmt.Sprintf(" -%d", ch.Removed))
+			nameW := maxInt(8, innerW-lipgloss.Width(stripANSI(badge))-2)
+			label := truncateMiddle(p, nameW)
+			lines = append(lines, dim.Render(label)+" "+badge)
+		}
+		if start > 0 {
+			lines = append(lines, faint.Render(fmt.Sprintf("… +%d earlier (/diff)", start)))
+		}
+	} else {
+		lines = append(lines, section("FILES"))
+		lines = append(lines, faint.Render("no edits this session"))
+	}
+
+	// 4. Todos
+	if idx := m.lastTodoIndex(); idx >= 0 {
+		lines = append(lines, "")
+		detail := m.blocks[idx].detail
+		if detail != "" {
+			lines = append(lines, section("TODOS")+" "+faint.Render(detail))
+		} else {
+			lines = append(lines, section("TODOS"))
+		}
+		todoLines := strings.Split(strings.TrimRight(m.blocks[idx].content, "\n"), "\n")
+		shown := 0
+		for _, tl := range todoLines {
+			if strings.TrimSpace(tl) == "" {
+				continue
+			}
+			if shown >= 5 {
+				lines = append(lines, faint.Render(fmt.Sprintf("… +%d more (/todos)", len(todoLines)-shown)))
+				break
+			}
+			t := truncate.String(tl, uint(innerW))
+			switch {
+			case strings.HasPrefix(tl, "✓"):
+				lines = append(lines, lipgloss.NewStyle().Foreground(colGreen).Render(t))
+			case strings.HasPrefix(tl, "◐"):
+				lines = append(lines, lipgloss.NewStyle().Foreground(colAmber).Render(t))
+			default:
+				lines = append(lines, dim.Render(t))
+			}
+			shown++
+		}
+	}
+
+	// 5. Workspace info
+	lines = append(lines, "")
+	lines = append(lines, section("WORKSPACE"))
+	if m.branch != "" {
+		lines = append(lines, dim.Render("⎇ "+truncate.String(m.branch, uint(innerW-2))))
+	}
+	skillCount := len(skills.Discover(m.root))
+	mcpCount := len(mcp.Discover(m.root))
+	cmdCount := len(customcmds.Discover(m.root))
+	lines = append(lines, faint.Render(fmt.Sprintf("skills:%d · mcp:%d · cmds:%d", skillCount, mcpCount, cmdCount)))
+	if len(m.cfg.AllowPatterns) > 0 {
+		lines = append(lines, faint.Render(fmt.Sprintf("allow rules: %d", len(m.cfg.AllowPatterns))))
+	}
+	lines = append(lines, "")
+	lines = append(lines, faint.Render("ctrl+b hide · /diff · ctrl+o"))
+
+	// Fit strictly to viewport height so JoinHorizontal aligns cleanly.
+	if len(lines) > h {
+		lines = lines[:h]
+	}
+	for len(lines) < h {
+		lines = append(lines, "")
+	}
+
+	divider := lipgloss.NewStyle().Foreground(colBorder).Render("│")
+	out := make([]string, h)
+	for i := 0; i < h; i++ {
+		cell := lines[i]
+		pad := innerW - lipgloss.Width(cell)
+		if pad < 0 {
+			pad = 0
+		}
+		out[i] = divider + " " + cell + strings.Repeat(" ", pad) + " "
+	}
+	return strings.Join(out, "\n")
+}
+
+func truncateMiddle(s string, maxW int) string {
+	if len(s) <= maxW || maxW < 6 {
+		return truncate.String(s, uint(maxInt(1, maxW)))
+	}
+	tail := maxW - 2
+	return "…" + s[len(s)-tail:]
+}

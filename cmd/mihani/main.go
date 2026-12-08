@@ -8,12 +8,13 @@ import (
 	"strings"
 
 	"github.com/SSNamahsos/Mihani-Code/internal/config"
+	"github.com/SSNamahsos/Mihani-Code/internal/session"
 	"github.com/SSNamahsos/Mihani-Code/internal/ui"
 	"github.com/SSNamahsos/Mihani-Code/internal/update"
 )
 
 // version is overridden at build time with -ldflags "-X main.version=..."
-var version = "v1.0.4"
+var version = "v1.1.0"
 
 func main() {
 	var (
@@ -79,6 +80,18 @@ func main() {
 		}
 	case *continueFlag && *resumeID != "":
 		fail(errors.New("use either -c or -r, not both"))
+	case *continueFlag:
+		cwd, err := os.Getwd()
+		if err != nil {
+			fail(err)
+		}
+		rec, err := session.LatestForWorkspace(cwd)
+		if err != nil {
+			fail(err)
+		}
+		if err := ui.Run(cfg, version, rec.ID, prompt); err != nil {
+			fail(err)
+		}
 	case *resumeID != "":
 		if err := ui.Run(cfg, version, *resumeID, prompt); err != nil {
 			fail(err)
