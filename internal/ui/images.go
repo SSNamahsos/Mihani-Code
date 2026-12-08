@@ -119,6 +119,60 @@ func extractImageMentions(prompt, root string, existing []agent.ImageAttachment)
 	return out, warnings
 }
 
+// trailingImagePathRe matches an absolute or quoted local image file path at
+// the end of a prompt (e.g. dragged onto the terminal after some text).
+var trailingImagePathRe = regexp.MustCompile(`(?i)(?:^|\s)((?:&\s+)?(?:"[^"]+\.(?:png|jpe?g|webp|gif)"|'[^']+\.(?:png|jpe?g|webp|gif)'|file://[^\s]+\.(?:png|jpe?g|webp|gif)|[A-Za-z]:[\\/][^\s"']+\.(?:png|jpe?g|webp|gif)|/[^\s"']+\.(?:png|jpe?g|webp|gif)))\s*$`)
+
+// absorbComposerImagePath inspects the live composer text after any keystroke
+// or paste. On Windows Terminal, drag-and-drop delivers file paths as raw
+// KeyRunes (not bracketed paste), so inspecting the composer buffer catches
+// dropped image paths immediately — both on an empty composer and appended
+// after existing prompt text — and converts them into clean image attachments.
+func (m *Model) absorbComposerImagePath() bool {
+	if m.input == nil || m.showCommands() || m.showAtPicker() {
+		return false
+	}
+	val := m.input.Value()
+	if strings.TrimSpace(val) == "" {
+		return false
+	}
+	// Case 1: entire composer is a dropped/pasted local image path.
+	if imgPath, ok := parseImageFilePath(val, m.root); ok {
+		m.input.Reset()
+		m.resizeComposer()
+		if m.attachImagePath(imgPath) {
+			m.lastImageAbsorbAt = time.Now()
+			return true
+		}
+		return false
+	}
+	// Case 2: user typed text first, then dragged an absolute/quoted image path at the end.
+	loc := trailingImagePathRe.FindStringSubmatchIndex(val)
+	if len(loc) < 4 {
+		return false
+	}
+	candidate := val[loc[2]:loc[3]]
+	// Never hijack an explicit @file mention — those are handled cleanly on send.
+	if loc[2] > 0 && val[loc[2]-1] == '@' {
+		return false
+	}
+	imgPath, ok := parseImageFilePath(candidate, m.root)
+	if !ok {
+		return false
+	}
+	prefix := strings.TrimRight(val[:loc[2]], " \t")
+	if prefix != "" {
+		prefix += " "
+	}
+	m.input.SetValue(prefix)
+	m.resizeComposer()
+	if m.attachImagePath(imgPath) {
+		m.lastImageAbsorbAt = time.Now()
+		return true
+	}
+	return false
+}
+
 func (m *Model) attachImage(att agent.ImageAttachment) bool {
 	if len(m.pendingImages) >= agent.MaxImagesPerTurn {
 		m.notify(fmt.Sprintf("max %d images per message (/image clear to reset)", agent.MaxImagesPerTurn))

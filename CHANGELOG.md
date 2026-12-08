@@ -2,6 +2,13 @@
 
 All notable changes to Mihani Code are documented here.
 
+## v1.2.1
+
+### Fixed
+- **Live drag-and-drop image absorption on Windows Terminal.** Windows Terminal delivers dragged file paths as raw keystrokes instead of bracketed paste; Mihani now detects dropped image file paths immediately in the composer (whether empty or appended after text) and converts them into image attachment chips on the fly.
+- **Clipboard image shortcut (`Alt+V` / `Ctrl+V`).** Updated hints and bindings for `Alt+V` (which Windows Terminal passes straight through when the clipboard holds a screenshot, whereas `Ctrl+V` is intercepted by Windows Terminal itself).
+- **Deduplicate Mihani model display names.** Cleaned up paired `Mihani/<display>` + raw upstream alias entries in `/models` (both during live discovery and for previously cached `config.json` lists).
+
 ## v1.2.0
 
 ### Added
