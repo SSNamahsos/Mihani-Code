@@ -2,7 +2,7 @@
 
 Mihani Code is a terminal AI coding agent. Open it in a project, ask for a change, and it reads, edits, and runs commands in that folder.
 
-Version 1.0 is a new home screen, mouse control, and shell runs that actually stop.
+Version 1.1 adds sign-in with your Mihani account and live weekly usage tracking, along with a collapsible session sidebar (`ctrl+b`), live fuzzy `@file` picker, searchable `/models` and `/resume` overlays, scrollable `/diff` viewer, atomic multi-edit, parallel read tools, isolated read-only subagent research, instant syntax diagnostics, smart `/compact` summarization, custom slash commands, and granular permission rules.
 
 ## Install
 
@@ -35,23 +35,42 @@ The first screen is a single card:
 - a text logo, drawn from the Mihani mark
 - the name and version
 - a short note about what is new
-- **New session** (`ctrl+n`), **Resume session**, **Changelog**, and **Quit** (`ctrl+q`)
+- **Sign in to Mihani** when you are signed out, then **New session** (`ctrl+n`), **Resume session**, **Changelog**, and **Quit** (`ctrl+q`)
+- once signed in, your email and the share of this week's quota you have used
 
 Mouse capture is on by default, so those rows are clickable. The prompt sits at the bottom with the current model on the right. `/mouse` turns capture off again if you want the terminal's own text selection.
 
 ## What it can do
 
-- Stream a reply and run tools until the task is done
-- Read, write, edit, delete, list, search, and glob files
-- Run shell commands, search the web, fetch a page, and inspect an image
+- Stream a reply and run tools until the task is done, with parallel execution for read/search calls
+- Read (with line numbers), write, edit, multi-edit atomically, delete, list, search, grep, and glob files
+- Real LCS unified diffs, scrollable `/diff` viewer, instant syntax diagnostics (`.go`, `.json`, `.py`, `.js`), and multi-step `/undo`
+- Delegate broad codebase investigation to `Mihani_Subagent` in an isolated read-only context window
+- Run bounded shell commands, search the web, fetch a page, and inspect an image
 - Ask you a question mid-task, with options or a typed answer
-- Keep a live todo list on screen
-- Build, plan, research, and ask modes
+- Collapsible session sidebar (`ctrl+b`) showing modified files (`+`/`-`), live todos, context meter, and workspace stats
+- Build, plan, research, and ask modes, plus granular saved permission rules (`[p]` in the approval prompt)
 - **Mihani Mode** (`shift+tab`): tools run without a permission prompt. The header turns into a red MIHANI pill
 - Persian and Arabic text, shaped and ordered for the terminal
-- `!command` runs a shell command now, `#note` appends to `.mihani.md`, `@file` inlines a file
-- Sessions you can resume, `/undo` for the last file snapshot, and `/compact` when the context grows
-- A daily spend meter for the built-in endpoints
+- Live fuzzy `@file` picker, `!command` shell passthrough, `#note` project memory in `.mihani.md`, and custom `.mihani/commands/*.md` slash commands
+- Searchable `/models` and `/resume` overlays, smart LLM `/compact` summarization, and `ctrl+o` to expand/collapse tool cards
+- A live weekly usage meter for your Mihani plan
+
+## Signing in
+
+Mihani Code talks to the Mihani API at `https://iran.mihani-circle.ir/api/v1`, and that API needs your own account.
+
+1. Run `mihani` and type `/login` (or click **Sign in to Mihani** on the home screen).
+2. Enter the email and password of your account on [iran.mihani-circle.ir](https://iran.mihani-circle.ir/ai.html).
+3. The CLI creates an API key for the account, saves it in `~/.mihani/config.json`, and starts using it. The key never leaves the machine except to call the Mihani API, and it is scrubbed from any tool output.
+
+**Plans.** Plus, Pro and Ultra include API access. A free account gets a clear message telling you that, with the upgrade link — it is not a broken login.
+
+**Usage.** The status bar shows how much of this week's quota you have used (green under 75%, amber from 75%, red from 90%). It refreshes after every turn. `/usage` prints the account, plan, tokens used against the limit, the refill time, and a bar; `/settings` shows a summary. The site refills the quota every week.
+
+**Signing out.** `/logout` removes the stored key and account from this machine. Any providers you added yourself with `/connect` are untouched.
+
+`MIHANI_API_BASE` points the provider at another API host (staging, or your own mirror).
 
 ## Shell commands that keep running
 
@@ -88,8 +107,10 @@ mihani -p -y "run go test ./... and fix failures"
 | `ctrl+j` | newline in the prompt |
 | `ctrl+n` | new session |
 | `ctrl+q` | quit |
-| `tab` | cycle build, plan, research, ask |
+| `tab` | cycle build, plan, research, ask (or insert selected `@file`) |
 | `shift+tab` | Mihani Mode |
+| `ctrl+b` | toggle session sidebar |
+| `ctrl+o` | expand or collapse tool output cards |
 | `ctrl+r` | cycle reasoning effort |
 | `ctrl+up` / `ctrl+down` | previous prompts |
 | `ctrl+y` | copy the last reply |
@@ -102,9 +123,9 @@ mihani -p -y "run go test ./... and fix failures"
 
 ## Commands
 
-`/help` `/init` `/clear` `/new` `/resume` (`/seasons`, `/sessions`) `/mode` `/mihani` `/providers` `/models` `/connect` `/git` `/status` `/session` `/mcp` `/skills` `/undo` `/compact` `/todos` `/rtl` `/paste` `/mouse` `/settings` `/update` `/export` `/quit`
+`/help` `/init` `/clear` `/new` `/resume` (`/seasons`, `/sessions`) `/login` `/logout` `/usage` `/mode` `/mihani` `/providers` `/models` `/connect` `/refresh` `/git` `/diff` `/sidebar` `/expand` `/status` `/session` `/mcp` `/skills` `/undo` `/compact` `/todos` `/rtl` `/paste` `/mouse` `/settings` `/update` `/export` `/quit`
 
-`/paste` inserts the clipboard without sending. That is the reliable way to paste a long prompt.
+`/paste` inserts the clipboard without sending. That is the reliable way to paste a long prompt. Custom Markdown prompt templates placed in `.mihani/commands/<name>.md` (or `.agents/commands/` / `~/.mihani/commands/`) appear automatically in the `/` palette and support `$ARGUMENTS` and `$1..$9`.
 
 ## Modes
 
@@ -117,14 +138,9 @@ Mihani Mode skips the permission prompt. It does not override the mode: plan and
 
 ## Providers
 
-| Provider | Label | Default model |
-| --- | --- | --- |
-| `mihani` | Mihani Cloud | `DeepSeek-V4-Pro` |
-| `mihani-pro` | Mihani Pro | `claude-sonnet-5` |
+The built-in **Mihani API** provider (`mihani`) connects to `https://iran.mihani-circle.ir/api/v1` using your signed-in account (`/login`) and defaults to `Mihani/Mihani auto`. Run `/refresh` to pull the latest live model catalogue.
 
-`/providers` and `/models` switch. `/connect` adds any OpenAI-compatible endpoint. Endpoints that strip native tool calls can set `"native_tools": false`; Mihani then drives tools through its text protocol.
-
-Built-in endpoints share a rolling 24-hour budget (default `$10`). Providers you connect yourself are not capped. Change it with `"budget_usd"` in `~/.mihani/config.json`. A negative value turns the cap off.
+`/providers` and `/models` switch (both support live type-to-filter search). `/connect` adds any OpenAI-compatible or Anthropic endpoint. Endpoints that strip native tool calls can set `"native_tools": false`; Mihani then drives tools through its text protocol.
 
 ## Persian and Arabic
 
@@ -142,9 +158,7 @@ If box-drawing characters show up as `?`, set `"plain_ui": true` or toggle Plain
 
 Mouse capture defaults to on. Set `"use_mouse": false` to leave selection to the terminal.
 
-Project instructions live in `.mihani.md` in the workspace. `/init` can write that file. Skills are `SKILL.md` folders under `.mihani/skills` or `.agents/skills`. MCP servers are declared in `.mihani/mcp.json`.
-
-To keep upstream keys off the client, point `MIHANI_GATEWAY` at a gateway. See `docs/gateway.md` and `gateway-worker/DEPLOY.md`.
+Project instructions live in `.mihani.md` in the workspace. `/init` can write that file. Skills are `SKILL.md` folders under `.mihani/skills` or `.agents/skills`. Custom slash commands live in `.mihani/commands/*.md`. MCP servers are declared in `.mihani/mcp.json`. Saved tool allow-rules are stored in `"allow_patterns"` inside `~/.mihani/config.json`.
 
 ## Build
 

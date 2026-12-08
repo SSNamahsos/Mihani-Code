@@ -28,9 +28,8 @@ jobs:
         with:
           go-version: "1.24"
 
-      # Build from the committed placeholder (no embedded credentials).
-      # To use the built-in providers, deploy the key-protecting gateway
-      # (gateway-worker/) and point the client at it via MIHANI_GATEWAY.
+      # The binary ships no provider credential: the Mihani API runs on the
+      # key each user's own account creates through /login.
       - name: Build
         run: go build -trimpath -ldflags "-s -w -X main.version=${{ github.ref_name }}" -o mihani-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./cmd/mihani
 
