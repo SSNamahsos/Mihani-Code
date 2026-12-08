@@ -386,6 +386,29 @@ func TestHomeReflectsSignInState(t *testing.T) {
 	}
 }
 
+func TestFinishUsageSelfHealsStaleKey(t *testing.T) {
+	isolatedUsageHome(t)
+	m := newTestModel(100, 40)
+	m.cfg = signedInTestCfg()
+	m.agent = nil
+
+	m.finishUsage(usageDoneMsg{
+		account:     &mihaniapi.Account{Email: "test@gmail.com", Plan: "ultra"},
+		quota:       mihaniapi.Quota{Used: 10000, Limit: 1000000},
+		hasQuota:    true,
+		healedKey:   "mc-active-healed-999",
+		healedKeyID: "key-healed-1",
+	})
+
+	p := m.cfg.Providers[config.BuiltinPrimary]
+	if p.PersonalKey != "mc-active-healed-999" {
+		t.Fatalf("PersonalKey = %q, want mc-active-healed-999", p.PersonalKey)
+	}
+	if p.Account == nil || p.Account.KeyID != "key-healed-1" || p.Account.Plan != "ultra" {
+		t.Fatalf("Account = %+v", p.Account)
+	}
+}
+
 // Small event constructors keep the tests readable.
 
 func agentReasoning(text string) agent.Event {

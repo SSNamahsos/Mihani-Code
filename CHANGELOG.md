@@ -2,6 +2,13 @@
 
 All notable changes to Mihani Code are documented here.
 
+## v1.1.3
+
+### Fixed
+- **Reconcile API key against `/api/ai/keys` to prevent `401 Invalid API key`.** Both browser `/login` and background session refresh now verify the stored/callback API key against the active key list on `iran.mihani-circle.ir/api/ai/keys` and automatically switch to an active key if the callback returned a stale or unsynced key.
+- **Fixed `/login` opened from `/settings`.** Selecting `Mihani account` in `/settings` now properly returns the browser callback listener command.
+- **Removed stale `"Shared limit reached - using your personal API key"` toast** that fired on every turn after shared keys were retired.
+
 ## v1.1.2
 
 ### Fixed
