@@ -112,3 +112,41 @@ func TestParsePastedTokenFormats(t *testing.T) {
 		t.Fatalf("url parse = %+v", p)
 	}
 }
+
+func TestResolveActiveKeyReplacesStaleKey(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/ai/keys" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"keys": []map[string]any{
+				{"id": "k-revoked", "key": "mc-revoked-000", "label": "Mihani Code CLI", "active": false},
+				{"id": "k-other", "key": "mc-other-111", "label": "Web Key", "active": true},
+				{"id": "k-cli", "key": "mc-cli-222", "label": "Mihani Code CLI", "active": true},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	cl := NewClient(srv.URL)
+	cl.UseSession("sess-1")
+
+	// Stale/cross-mirror key not in /api/ai/keys is replaced by the active CLI key.
+	got, ok := cl.ResolveActiveKey(context.Background(), "mc-stale-999")
+	if !ok || got.Key != "mc-cli-222" || got.ID != "k-cli" {
+		t.Fatalf("stale key resolution = (%+v, %v), want mc-cli-222", got, ok)
+	}
+
+	// Inactive preferred key is skipped in favor of an active key.
+	got, ok = cl.ResolveActiveKey(context.Background(), "mc-revoked-000")
+	if !ok || got.Key != "mc-cli-222" {
+		t.Fatalf("revoked key resolution = (%+v, %v), want mc-cli-222", got, ok)
+	}
+
+	// An active preferred key present on the API host is kept as-is.
+	got, ok = cl.ResolveActiveKey(context.Background(), "mc-other-111")
+	if !ok || got.Key != "mc-other-111" || got.ID != "k-other" {
+		t.Fatalf("active preferred key resolution = (%+v, %v), want mc-other-111", got, ok)
+	}
+}

@@ -126,11 +126,11 @@ func (m *Model) overlayGeometry() (boxTop, itemTop, itemRows int) {
 // selects that item, anything else closes the menu; a press outside the box
 // additionally arms a drag selection at that point so the same click can
 // start selecting text.
-func (m *Model) mouseOverlayClick(x tea.MouseMsg) {
+func (m *Model) mouseOverlayClick(x tea.MouseMsg) tea.Cmd {
 	boxTop, itemTop, itemRows := m.overlayGeometry()
 	if boxTop < 0 {
 		m.closeOverlay()
-		return
+		return nil
 	}
 	// Box bottom: item rows + blank + hint + pad + border.
 	boxBottom := itemTop + itemRows + 3
@@ -140,7 +140,7 @@ func (m *Model) mouseOverlayClick(x tea.MouseMsg) {
 		if x.Y >= 1 {
 			m.mousePress(x) // arm a possible drag selection now
 		}
-		return
+		return nil
 	}
 	if x.Y >= itemTop && x.Y < itemTop+itemRows {
 		vis := m.visibleOverlayIndices()
@@ -152,11 +152,11 @@ func (m *Model) mouseOverlayClick(x tea.MouseMsg) {
 		idx := start + (x.Y - itemTop)
 		if idx < len(vis) {
 			m.overlayIndex = idx
-			m.selectOverlayItem()
-			return
+			return m.selectOverlayItem()
 		}
 	}
 	m.closeOverlay()
+	return nil
 }
 
 // openMessageMenu shows Revert / Fork / Copy actions for a user message,
@@ -288,7 +288,7 @@ func (m *Model) updateOverlayKey(key tea.KeyMsg) tea.Cmd {
 			m.overlayIndex = mod(m.overlayIndex+1, len(vis))
 		}
 	case "enter":
-		m.selectOverlayItem()
+		return m.selectOverlayItem()
 	case "backspace":
 		if m.overlaySearchable() && len(m.overlayQuery) > 0 {
 			r := []rune(m.overlayQuery)
@@ -321,11 +321,11 @@ func (m *Model) updateOverlayKey(key tea.KeyMsg) tea.Cmd {
 }
 
 // selectOverlayItem applies the action bound to the active overlay.
-func (m *Model) selectOverlayItem() {
+func (m *Model) selectOverlayItem() tea.Cmd {
 	realIdx, hasIdx := m.realOverlayIndex()
 	if !hasIdx {
 		m.closeOverlay()
-		return
+		return nil
 	}
 	switch {
 	case m.overlay == "Message":
@@ -404,43 +404,42 @@ func (m *Model) selectOverlayItem() {
 			case label == "Mihani Mode (no prompts)":
 				m.toggleMihaniMode()
 				m.openOverlay("Settings", m.settingsItems())
-				return
+				return nil
 			case label == "Auto confirm":
 				m.cfg.AutoConfirm = !m.cfg.AutoConfirm
 				_ = m.cfg.Save()
 				m.openOverlay("Settings", m.settingsItems())
-				return
+				return nil
 			case label == "Plain UI (ASCII)":
 				plainUI = !plainUI
 				m.cfg.PlainUI = plainUI
 				_ = m.cfg.Save()
 				m.relayout()
 				m.openOverlay("Settings", m.settingsItems())
-				return
+				return nil
 			case label == "Mihani account":
 				m.closeOverlay()
 				if m.cfg.SignedIn() {
 					m.appendBlock(&block{kind: blockInfo, content: m.usageReport()})
-				} else {
-					m.openLogin()
+					return nil
 				}
-				return
+				return m.openLogin()
 			case label == "Weekly usage":
 				m.closeOverlay()
 				m.appendBlock(&block{kind: blockInfo, content: m.usageReport()})
 				if m.cfg.SignedIn() {
-					m.refreshUsageCmd()
+					return m.refreshUsageCmd()
 				}
-				return
+				return nil
 			case label == "Max iterations":
 				m.openMaxIterMenu()
-				return
+				return nil
 			case label == "Context window":
 				m.openContextWindowMenu()
-				return
+				return nil
 			case label == "Max output tokens":
 				m.openMaxOutputMenu()
-				return
+				return nil
 			}
 		}
 		m.closeOverlay()
@@ -478,6 +477,7 @@ func (m *Model) selectOverlayItem() {
 	default:
 		m.closeOverlay()
 	}
+	return nil
 }
 
 func (m *Model) overlayView() string {

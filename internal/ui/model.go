@@ -755,7 +755,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// click on a message the user could not select any text until
 			// pressing esc on the keyboard.
 			if x.Button == tea.MouseButtonLeft && x.Action == tea.MouseActionPress {
-				m.mouseOverlayClick(x)
+				return m, m.mouseOverlayClick(x)
 			}
 			return m, nil
 		}
@@ -1992,9 +1992,6 @@ func (m *Model) startTurn(prompt string) tea.Cmd {
 		m.appendBlock(&block{kind: blockError, content: blocked})
 		m.refreshView()
 		return nil
-	}
-	if kind == usage.Personal {
-		m.notify("Shared limit reached - using your personal API key")
 	}
 	m.recordPrompt(prompt)
 	m.closeActiveAssistant()

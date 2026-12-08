@@ -68,9 +68,18 @@ type Account struct {
 
 // APIKey is one key from /api/ai/keys.
 type APIKey struct {
-	ID    string `json:"id"`
-	Key   string `json:"key"`
-	Label string `json:"label"`
+	ID     string `json:"id"`
+	Key    string `json:"key"`
+	Label  string `json:"label"`
+	Active *bool  `json:"active,omitempty"`
+}
+
+// IsActive reports whether the key is usable (missing active flag means active).
+func (k APIKey) IsActive() bool {
+	if strings.TrimSpace(k.Key) == "" {
+		return false
+	}
+	return k.Active == nil || *k.Active
 }
 
 // Plan is one entry from /api/billing.
@@ -402,16 +411,48 @@ func (c *Client) CreateKey(ctx context.Context, label string) (APIKey, error) {
 	return APIKey{ID: payload.ID, Key: payload.Key, Label: label}, nil
 }
 
+// ResolveActiveKey checks the account's live key list on /api/ai/keys.
+// If preferredKey is already present and active on this host, it is kept;
+// otherwise the first active key (preferring a "Mihani Code CLI" key) is
+// returned so a stale/unrecognized callback key never causes 401s.
+func (c *Client) ResolveActiveKey(ctx context.Context, preferredKey string) (APIKey, bool) {
+	keys, err := c.Keys(ctx)
+	if err != nil || len(keys) == 0 {
+		return APIKey{}, false
+	}
+	preferredKey = strings.TrimSpace(preferredKey)
+	var first, cliLabeled *APIKey
+	for i := range keys {
+		k := keys[i]
+		if !k.IsActive() {
+			continue
+		}
+		if preferredKey != "" && k.Key == preferredKey {
+			return k, true
+		}
+		if first == nil {
+			cp := k
+			first = &cp
+		}
+		if cliLabeled == nil && strings.EqualFold(strings.TrimSpace(k.Label), "Mihani Code CLI") {
+			cp := k
+			cliLabeled = &cp
+		}
+	}
+	if cliLabeled != nil {
+		return *cliLabeled, true
+	}
+	if first != nil {
+		return *first, true
+	}
+	return APIKey{}, false
+}
+
 // EnsureKey returns a usable API key, reusing an existing one when the account
 // already has one and creating it otherwise.
 func (c *Client) EnsureKey(ctx context.Context) (APIKey, error) {
-	keys, err := c.Keys(ctx)
-	if err == nil {
-		for _, k := range keys {
-			if strings.TrimSpace(k.Key) != "" {
-				return k, nil
-			}
-		}
+	if k, ok := c.ResolveActiveKey(ctx, ""); ok {
+		return k, nil
 	}
 	return c.CreateKey(ctx, "Mihani Code CLI")
 }

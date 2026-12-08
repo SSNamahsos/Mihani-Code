@@ -12,6 +12,7 @@ import (
 
 	"github.com/SSNamahsos/Mihani-Code/internal/config"
 	"github.com/SSNamahsos/Mihani-Code/internal/mihaniapi"
+	"github.com/SSNamahsos/Mihani-Code/internal/secrets"
 )
 
 // Mihani sign-in. By default /login opens the user's browser on
@@ -360,9 +361,15 @@ func (m *Model) completePayloadCmd(payload mihaniapi.BrowserCallbackPayload) tea
 				return loginDoneMsg{err: fmt.Errorf("your %s plan cannot use the API — upgrade to Plus or higher on %s, then run /login again",
 					planLabel(acct.Plan), mihaniapi.LoginPage)}
 			}
-			if apiKey == "" {
-				keyClient := mihaniapi.NewClient(mainSite)
-				keyClient.UseSession(payload.Session)
+			// Always reconcile the API key against /api/ai/keys on the API
+			// host so a stale or cross-mirror key returned by cli-callback is
+			// automatically replaced with an active key accepted by /api/v1.
+			keyClient := mihaniapi.NewClient(mainSite)
+			keyClient.UseSession(payload.Session)
+			if active, ok := keyClient.ResolveActiveKey(ctx, apiKey); ok {
+				apiKey = active.Key
+				acct.KeyID = active.ID
+			} else if apiKey == "" {
 				k, err := keyClient.EnsureKey(ctx)
 				if err != nil {
 					return loginDoneMsg{err: fmt.Errorf("signed in as %s, but no API key was found (%v) — create one on %s and paste it here",
@@ -653,22 +660,30 @@ func (m *Model) passwordLoginView() string {
 	return lipgloss.Place(m.width, maxInt(1, m.height), lipgloss.Center, lipgloss.Center, box)
 }
 
-// usageDoneMsg carries the refreshed account plan and weekly quota.
+// usageDoneMsg carries the refreshed account plan, weekly quota, and any
+// self-healed API key reconciled against /api/ai/keys.
 type usageDoneMsg struct {
-	account  *mihaniapi.Account
-	quota    mihaniapi.Quota
-	hasQuota bool
-	err      error
+	account     *mihaniapi.Account
+	quota       mihaniapi.Quota
+	hasQuota    bool
+	healedKey   string
+	healedKeyID string
+	err         error
 }
 
 // refreshUsageCmd pulls the signed-in account's plan and weekly quota across
-// iran.ai.mihani-circle.ir and iran.mihani-circle.ir in the background.
+// iran.ai.mihani-circle.ir and iran.mihani-circle.ir in the background, and
+// verifies that the stored API key matches an active key on /api/ai/keys.
 func (m *Model) refreshUsageCmd() tea.Cmd {
 	a := m.cfg.BuiltinAccount()
 	if a == nil || a.Session == "" {
 		return nil
 	}
 	session := a.Session
+	var storedKey string
+	if p, ok := m.cfg.Providers[config.BuiltinPrimary]; ok {
+		storedKey = strings.TrimSpace(p.PersonalKey)
+	}
 	aiSite := aiSiteBaseURL()
 	mainSite := siteBaseURL()
 	return safeCmd(func() tea.Msg {
@@ -679,11 +694,19 @@ func (m *Model) refreshUsageCmd() tea.Cmd {
 			return usageDoneMsg{err: err}
 		}
 		acct := st.Account
-		return usageDoneMsg{
+		msg := usageDoneMsg{
 			account:  &acct,
 			quota:    st.Quota,
 			hasQuota: st.HasQuota,
 		}
+		// Self-heal a stale or cross-mirror key against the API host's active keys.
+		keyClient := mihaniapi.NewClient(mainSite)
+		keyClient.UseSession(session)
+		if active, ok := keyClient.ResolveActiveKey(ctx, storedKey); ok && active.Key != "" && active.Key != storedKey {
+			msg.healedKey = active.Key
+			msg.healedKeyID = active.ID
+		}
+		return msg
 	})
 }
 
@@ -691,9 +714,9 @@ func (m *Model) finishUsage(x usageDoneMsg) tea.Cmd {
 	if x.err != nil {
 		return nil
 	}
+	changed := false
 	if x.account != nil {
 		if a := m.cfg.BuiltinAccount(); a != nil {
-			changed := false
 			if x.account.Email != "" && a.Email != x.account.Email {
 				a.Email = x.account.Email
 				changed = true
@@ -702,11 +725,23 @@ func (m *Model) finishUsage(x usageDoneMsg) tea.Cmd {
 				a.Plan = x.account.Plan
 				changed = true
 			}
-			if changed {
-				_ = m.cfg.Save()
-			}
 		}
 		m.refreshUsage()
+	}
+	if x.healedKey != "" {
+		if p, ok := m.cfg.Providers[config.BuiltinPrimary]; ok {
+			p.PersonalKey = x.healedKey
+			if p.Account != nil && x.healedKeyID != "" {
+				p.Account.KeyID = x.healedKeyID
+			}
+			m.cfg.Providers[config.BuiltinPrimary] = p
+			secrets.Register(x.healedKey)
+			m.syncAgentCfg()
+			changed = true
+		}
+	}
+	if changed {
+		_ = m.cfg.Save()
 	}
 	m.quota = x.quota
 	m.quotaKnown = x.hasQuota || x.quota.Limit > 0 || x.quota.Used > 0
