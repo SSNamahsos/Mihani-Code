@@ -3,11 +3,13 @@ package ui
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/muesli/reflow/truncate"
 
 	customcmds "github.com/SSNamahsos/Mihani-Code/internal/commands"
+	"github.com/SSNamahsos/Mihani-Code/internal/lsp"
 	"github.com/SSNamahsos/Mihani-Code/internal/mcp"
 	"github.com/SSNamahsos/Mihani-Code/internal/skills"
 	"github.com/SSNamahsos/Mihani-Code/internal/tools"
@@ -204,6 +206,25 @@ func (m *Model) sidebarView() string {
 	mcpCount := len(mcp.Discover(m.root))
 	cmdCount := len(customcmds.Discover(m.root))
 	lines = append(lines, faint.Render(fmt.Sprintf("skills:%d · mcp:%d · cmds:%d", skillCount, mcpCount, cmdCount)))
+	if m.agent != nil {
+		if active := m.agent.LSP().ActiveLanguages(); len(active) > 0 {
+			lines = append(lines, lipgloss.NewStyle().Foreground(colGreen).Render("lsp: "+truncate.String(strings.Join(active, ","), uint(maxInt(8, innerW-5)))))
+		} else {
+			if m.lspCheckedAt.IsZero() || time.Since(m.lspCheckedAt) > 30*time.Second {
+				installed := 0
+				for _, st := range lsp.DetectWorkspace(m.root, nil) {
+					if st.Installed {
+						installed++
+					}
+				}
+				m.lspReadyCount = installed
+				m.lspCheckedAt = time.Now()
+			}
+			if m.lspReadyCount > 0 {
+				lines = append(lines, faint.Render(fmt.Sprintf("lsp: %d ready (/lsp)", m.lspReadyCount)))
+			}
+		}
+	}
 	if len(m.cfg.AllowPatterns) > 0 {
 		lines = append(lines, faint.Render(fmt.Sprintf("allow rules: %d", len(m.cfg.AllowPatterns))))
 	}

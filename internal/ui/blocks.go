@@ -472,6 +472,29 @@ func summarizeInput(rawName string, input map[string]any) string {
 		return get("path")
 	case tools.ToolImageReader:
 		return get("path")
+	case tools.ToolRepoMap:
+		if p := get("path"); p != "" {
+			if q := get("query"); q != "" {
+				return fmt.Sprintf("%s (query: %s)", p, q)
+			}
+			return p
+		}
+		if q := get("query"); q != "" {
+			return "query: " + q
+		}
+		return "workspace"
+	case tools.ToolLSP:
+		act := get("action")
+		if p := get("path"); p != "" {
+			if ln := get("line"); ln != "" {
+				return fmt.Sprintf("%s %s:%s", act, p, ln)
+			}
+			return act + " " + p
+		}
+		if q := get("query"); q != "" {
+			return fmt.Sprintf("%s %q", act, q)
+		}
+		return act
 	}
 	if rest := get("name", "path", "command", "query"); rest != "" {
 		return rest

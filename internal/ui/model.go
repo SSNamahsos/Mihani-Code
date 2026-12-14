@@ -125,6 +125,8 @@ var commands = []commandItem{
 	{name: "/status", description: "Show workspace and session status"},
 	{name: "/session", description: "Show the current session ID"},
 	{name: "/mcp", description: "Show configured MCP servers"},
+	{name: "/lsp", description: "Show detected language servers and live LSP status"},
+	{name: "/map", description: "Show AST/symbol Repo Map for this workspace (or a subfolder)"},
 	{name: "/skills", description: "List installed skills (auto-loaded by the AI)"},
 	{name: "/undo", description: "Restore the latest Mihani file snapshot"},
 	{name: "/compact", description: "Compact the conversation history now"},
@@ -208,6 +210,8 @@ type Model struct {
 	// Collapsible right sidebar (ctrl+b / /sidebar).
 	sidebarOpen        bool
 	sidebarUserToggled bool
+	lspReadyCount      int
+	lspCheckedAt       time.Time
 
 	// Full-screen scrollable /diff viewer.
 	diffOpen bool
