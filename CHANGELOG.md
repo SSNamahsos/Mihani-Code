@@ -2,6 +2,16 @@
 
 All notable changes to Mihani Code are documented here.
 
+## v1.2.2
+
+### Added
+- **Mihani server selector in `/settings` (Iran vs Global).** Switch between `Iran (iran.mihani-circle.ir)` and `Global (mihani-circle.ir)` directly from `/settings` → `Mihani server` so users inside Iran (no VPN) and outside Iran / with VPN both get stable connections. Updates API, `/login`, and `/usage` endpoints immediately and persists in `config.json`.
+
+### Fixed
+- **Preserved full context and completed tool steps across reconnects.** Reconnecting after a mid-turn network drop now sanitizes and resumes the turn from the last completed tool result (`ResumeTurn`) instead of calling `TrimHistory` back to the start of the turn and wiping out everything the agent had already done.
+- **Scaled automatic context compaction to the configured context window.** Removed the hardcoded `240K`-char (~60K token) ceiling that silently slashed context in half on 500K–4M windows, and protected the most recent 4 messages during automatic trimming so the agent no longer forgets active files mid-task.
+- **Fixed chunked drag-and-drop image absorption & Persian-layout clipboard paste.** Chunked bracketed pastes on Windows Terminal now run `absorbComposerImagePath()` after insertion, Windows console NUL/control bytes are stripped before path checks, bare local image paths in submitted prompts are automatically attached on Enter, and clipboard image paste now also binds **`F2`** and **`Alt+ر`** (Persian keyboard `V`) in addition to `Alt+V` / `Ctrl+V`.
+
 ## v1.2.1
 
 ### Fixed

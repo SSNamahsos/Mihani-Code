@@ -981,9 +981,13 @@ func (m *Model) handleKey(x tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 		}
 		if imgPath, ok := parseImageFilePath(pasted, m.root); ok {
 			m.attachImagePath(imgPath)
+			m.lastImageAbsorbAt = time.Now()
 			return m, tick(), true
 		}
 		m.input.InsertString(pasted)
+		if m.absorbComposerImagePath() {
+			return m, tick(), true
+		}
 		m.resizeComposer()
 		if lines := strings.Count(pasted, "\n") + 1; lines > 1 {
 			m.notify(fmt.Sprintf("pasted %d lines — enter sends the whole thing", lines))
@@ -1250,7 +1254,7 @@ func (m *Model) handleKey(x tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 		m.toggleExpandTools()
 		return m, tick(), true
 
-	case key == "ctrl+v", key == "alt+v", key == "alt+V":
+	case key == "ctrl+v", key == "alt+v", key == "alt+V", key == "alt+ر", key == "f2":
 		m.handleSmartPaste(false)
 		return m, tick(), true
 
@@ -2071,6 +2075,8 @@ func (m *Model) startTurn(prompt string) tea.Cmd {
 		return tick()
 	}
 	images, imgWarnings := extractImageMentions(prompt, m.root, m.pendingImages)
+	prompt, images, inlineWarnings := extractInlineImagePaths(prompt, m.root, images)
+	imgWarnings = append(imgWarnings, inlineWarnings...)
 	m.pendingImages = nil
 	for _, w := range imgWarnings {
 		m.notify(w)
@@ -2224,11 +2230,20 @@ func (m *Model) runTurnWithImages(ctx context.Context, prompt, modeName string, 
 			}
 			m.closeActiveAssistant()
 			m.closeActiveThinking()
-			// Drop the partial history the failed attempt left behind so the
-			// prompt is not sent twice.
-			a.TrimHistory(before)
 		}
-		lastErr = a.SendWithImages(ctx, prompt, modeName, images, approve, emit)
+		if attempt > 1 && a.HasTurnProgress(before) {
+			// Preserve all completed tool calls and assistant progress from
+			// this turn instead of wiping context and restarting from scratch.
+			a.SanitizeForResume()
+			lastErr = a.ResumeTurn(ctx, modeName, approve, emit)
+		} else {
+			if attempt > 1 {
+				// Failed on the initial request before any progress landed:
+				// drop only the unanswered user prompt so it is not sent twice.
+				a.TrimHistory(before)
+			}
+			lastErr = a.SendWithImages(ctx, prompt, modeName, images, approve, emit)
+		}
 		if lastErr == nil {
 			m.reconnectFailures = 0
 			return nil

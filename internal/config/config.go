@@ -106,6 +106,9 @@ type Config struct {
 	// on, dangerous tools run without the permission prompt while a mode
 	// allows them. Persisted so the choice survives restarts.
 	MihaniMode bool `json:"mihani_mode,omitempty"`
+	// MihaniRegion selects which Mihani endpoint is used: "iran" (default,
+	// iran.mihani-circle.ir) or "global" (mihani-circle.ir, outside Iran / VPN).
+	MihaniRegion string `json:"mihani_region,omitempty"`
 	// RTLDisplay selects how Persian/Arabic text is prepared for terminals
 	// without full native bidi: "off" (terminal does everything), "bidi"
 	// (reorder runs, terminal shapes the base letters — default, matches
@@ -133,14 +136,27 @@ const BuiltinPrimary = "mihani"
 // this id is ever installed.
 const BuiltinSecondary = "mihani-pro"
 
-// APIBaseURL is the Mihani API endpoint (OpenAI-compatible).
-const APIBaseURL = "https://iran.mihani-circle.ir/api/v1"
+// Supported Mihani server regions.
+const (
+	RegionIran   = "iran"
+	RegionGlobal = "global"
 
-// SiteBaseURL is the Mihani Circle site that hosts API keys, credits, and /ai.html.
-const SiteBaseURL = "https://iran.mihani-circle.ir"
+	APIBaseURLIran      = "https://iran.mihani-circle.ir/api/v1"
+	SiteBaseURLIran     = "https://iran.mihani-circle.ir"
+	AISiteBaseURLIran   = "https://iran.ai.mihani-circle.ir"
+	APIBaseURLGlobal    = "https://mihani-circle.ir/api/v1"
+	SiteBaseURLGlobal   = "https://mihani-circle.ir"
+	AISiteBaseURLGlobal = "https://ai.mihani-circle.ir"
+)
 
-// AISiteBaseURL is the Mihani AI web app where users sign in via browser.
-const AISiteBaseURL = "https://iran.ai.mihani-circle.ir"
+// APIBaseURL is the default Mihani API endpoint (OpenAI-compatible, Iran mirror).
+const APIBaseURL = APIBaseURLIran
+
+// SiteBaseURL is the default Mihani Circle site hosting API keys, credits, and /ai.html.
+const SiteBaseURL = SiteBaseURLIran
+
+// AISiteBaseURL is the default Mihani AI web app for browser sign-in.
+const AISiteBaseURL = AISiteBaseURLIran
 
 // legacyBuiltinIDs maps provider ids from earlier releases to their
 // replacement so old config files migrate cleanly. Keeping the exact old
@@ -300,6 +316,7 @@ func migrateBuiltins(c *Config) {
 		}
 	}
 	builtin := defaults().Providers[BuiltinPrimary]
+	builtin.BaseURL = c.MihaniAPIBaseURL()
 	if carryKey != "" {
 		builtin.PersonalKey = carryKey
 	}
@@ -593,6 +610,68 @@ func (c *Config) SignOut() error {
 	p.Account = nil
 	c.Providers[BuiltinPrimary] = p
 	return c.Save()
+}
+
+// Region returns the normalized Mihani server region ("iran" or "global").
+func (c Config) Region() string {
+	switch strings.ToLower(strings.TrimSpace(c.MihaniRegion)) {
+	case RegionGlobal, "outside", "international", "intl", "direct":
+		return RegionGlobal
+	default:
+		return RegionIran
+	}
+}
+
+// MihaniAPIBaseURL returns the OpenAI-compatible API endpoint for the active
+// Mihani region (respecting MIHANI_API_BASE when set).
+func (c Config) MihaniAPIBaseURL() string {
+	if base := strings.TrimSpace(os.Getenv("MIHANI_API_BASE")); base != "" {
+		return strings.TrimRight(base, "/")
+	}
+	if c.Region() == RegionGlobal {
+		return APIBaseURLGlobal
+	}
+	return APIBaseURLIran
+}
+
+// MihaniSiteBaseURL returns the Mihani Circle site URL for /api/ai/keys and
+// /api/ai/credits for the active region (respecting MIHANI_SITE when set).
+func (c Config) MihaniSiteBaseURL() string {
+	if base := strings.TrimSpace(os.Getenv("MIHANI_SITE")); base != "" {
+		return strings.TrimRight(base, "/")
+	}
+	if c.Region() == RegionGlobal {
+		return SiteBaseURLGlobal
+	}
+	return SiteBaseURLIran
+}
+
+// MihaniAISiteBaseURL returns the Mihani AI web app URL for browser /login
+// for the active region (respecting MIHANI_AI_SITE when set).
+func (c Config) MihaniAISiteBaseURL() string {
+	if base := strings.TrimSpace(os.Getenv("MIHANI_AI_SITE")); base != "" {
+		return strings.TrimRight(base, "/")
+	}
+	if c.Region() == RegionGlobal {
+		return AISiteBaseURLGlobal
+	}
+	return AISiteBaseURLIran
+}
+
+// SetMihaniRegion switches between "iran" (iran.mihani-circle.ir) and
+// "global" (mihani-circle.ir) and updates the built-in provider's BaseURL.
+func (c *Config) SetMihaniRegion(region string) {
+	if strings.EqualFold(strings.TrimSpace(region), RegionGlobal) {
+		c.MihaniRegion = RegionGlobal
+	} else {
+		c.MihaniRegion = RegionIran
+	}
+	if c.Providers != nil {
+		if p, ok := c.Providers[BuiltinPrimary]; ok {
+			p.BaseURL = c.MihaniAPIBaseURL()
+			c.Providers[BuiltinPrimary] = p
+		}
+	}
 }
 
 // RTLMode returns the configured RTL display mode, normalized to one of

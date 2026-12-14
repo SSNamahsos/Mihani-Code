@@ -299,3 +299,55 @@ func TestSettingsEditsContextWindowOutputAndIterations(t *testing.T) {
 		t.Fatalf("MaxIterations = %d, want 100", m.cfg.MaxIterations)
 	}
 }
+
+func TestSettingsMihaniServerSwitchesBetweenIranAndGlobal(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := newTestModel(100, 34)
+	m.cfg = cfg
+
+	m.command("/settings")
+	idx := -1
+	for i, it := range m.overlayItems {
+		if it.label == "Mihani server" {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		t.Fatal("Mihani server row missing from /settings")
+	}
+	m.overlayIndex = idx
+	m.selectOverlayItem()
+	if m.overlay != "Mihani server" {
+		t.Fatalf("expected Mihani server submenu, got %q", m.overlay)
+	}
+	// Pick index 1 = Global (mihani-circle.ir)
+	m.overlayIndex = 1
+	m.selectOverlayItem()
+	if m.cfg.Region() != config.RegionGlobal {
+		t.Fatalf("Region = %q, want global", m.cfg.Region())
+	}
+	if got := m.cfg.Providers[config.BuiltinPrimary].BaseURL; got != config.APIBaseURLGlobal {
+		t.Fatalf("BaseURL = %q, want %q", got, config.APIBaseURLGlobal)
+	}
+	if got := m.activeAISiteURL(); got != config.AISiteBaseURLGlobal {
+		t.Fatalf("activeAISiteURL = %q, want %q", got, config.AISiteBaseURLGlobal)
+	}
+
+	// Reloading config from disk preserves Global region and BaseURL.
+	reloaded, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Region() != config.RegionGlobal || reloaded.Providers[config.BuiltinPrimary].BaseURL != config.APIBaseURLGlobal {
+		t.Fatalf("reloaded config did not persist global region: region=%q base=%q",
+			reloaded.Region(), reloaded.Providers[config.BuiltinPrimary].BaseURL)
+	}
+}

@@ -416,6 +416,9 @@ func (m *Model) selectOverlayItem() tea.Cmd {
 				m.relayout()
 				m.openOverlay("Settings", m.settingsItems())
 				return nil
+			case label == "Mihani server":
+				m.openServerRegionMenu()
+				return nil
 			case label == "Mihani account":
 				m.closeOverlay()
 				if m.cfg.SignedIn() {
@@ -442,6 +445,33 @@ func (m *Model) selectOverlayItem() tea.Cmd {
 			}
 		}
 		m.closeOverlay()
+
+	case m.overlay == "Mihani server":
+		if realIdx == 0 || realIdx == 1 {
+			region := config.RegionIran
+			desc := "Iran (iran.mihani-circle.ir)"
+			if realIdx == 1 {
+				region = config.RegionGlobal
+				desc = "Global (mihani-circle.ir)"
+			}
+			m.cfg.SetMihaniRegion(region)
+			_ = m.cfg.Save()
+			m.syncAgentCfg()
+			m.notify("Mihani server: " + desc)
+			m.openOverlay("Settings", m.settingsItems())
+			var cmds []tea.Cmd
+			if m.cfg.SignedIn() {
+				if cmd := m.refreshUsageCmd(); cmd != nil {
+					cmds = append(cmds, cmd)
+				}
+				cmds = append(cmds, m.refreshProvidersSilentCmd([]string{config.BuiltinPrimary}))
+			}
+			if len(cmds) > 0 {
+				return tea.Batch(cmds...)
+			}
+			return nil
+		}
+		m.openOverlay("Settings", m.settingsItems())
 
 	case m.overlay == "Context window":
 		if realIdx < len(contextWindowPresets) {
@@ -563,7 +593,7 @@ func (m *Model) command(s string) tea.Cmd {
 		keys := "enter send · ctrl+j newline · tab cycle modes · shift+tab Mihani Mode (no prompts) · esc (twice) stop request\n" +
 			"ctrl+b toggle sidebar · ctrl+o expand/collapse tool output · ctrl+n new session · ctrl+q quit\n" +
 			"ctrl+r cycle reasoning effort · ctrl+up/ctrl+down prompt history · @file / @image.png fuzzy picker\n" +
-			"alt+v (or ctrl+v) paste clipboard image · drag-drop image file · /image <path|clear> manage images\n" +
+			"f2 / alt+v (or ctrl+v) paste clipboard image · drag-drop image file · /image <path|clear> manage images\n" +
 			"!command run a shell command · #note save project memory to .mihani.md · /diff inspect workspace diff\n" +
 			"pasting a multiline block keeps it in the composer as one message (enter sends it whole)\n" +
 			"↑↓/pgup/pgdn scroll · drag to select text, release copies it\n" +
@@ -1163,10 +1193,15 @@ func (m *Model) settingsItems() []overlayItem {
 	if plainUI {
 		plain = "on - ASCII borders + spinner (fonts missing those glyphs)"
 	}
+	serverDesc := "Iran · iran.mihani-circle.ir  (enter to change)"
+	if m.cfg.Region() == config.RegionGlobal {
+		serverDesc = "Global · mihani-circle.ir  (enter to change)"
+	}
 	items := []overlayItem{
 		{label: "Mihani Mode (no prompts)", detail: mihani + "  (enter toggles)"},
 		{label: "Auto confirm", detail: auto + "  (enter toggles)"},
 		{label: "Plain UI (ASCII)", detail: plain + "  (enter toggles)"},
+		{label: "Mihani server", detail: serverDesc},
 		{label: "Mihani account", detail: mihaniAccount},
 		{label: "Weekly usage", detail: usageLine},
 	}
@@ -1176,6 +1211,22 @@ func (m *Model) settingsItems() []overlayItem {
 		overlayItem{label: "Max output tokens", detail: fmt.Sprintf("%d  (enter to change)", m.cfg.MaxTokens)},
 	)
 	return items
+}
+
+// openServerRegionMenu lets the user switch between the Iran mirror
+// (iran.mihani-circle.ir) and the Global endpoint (mihani-circle.ir).
+func (m *Model) openServerRegionMenu() {
+	cur := m.cfg.Region()
+	iranMark, globalMark := " ", " "
+	if cur == config.RegionGlobal {
+		globalMark = "●"
+	} else {
+		iranMark = "●"
+	}
+	m.openOverlay("Mihani server", []overlayItem{
+		{label: iranMark + " Iran (iran.mihani-circle.ir)", detail: "Iran mirror — best inside Iran without VPN"},
+		{label: globalMark + " Global (mihani-circle.ir)", detail: "International server — best outside Iran or with VPN"},
+	})
 }
 
 // openKeyEditor starts the personal-key prompt for a provider.

@@ -64,7 +64,7 @@ func mediaTypeForExt(ext string) string {
 	switch strings.ToLower(strings.TrimSpace(ext)) {
 	case ".png":
 		return "image/png"
-	case ".jpg", ".jpeg":
+	case ".jpg", ".jpeg", ".jfif":
 		return "image/jpeg"
 	case ".webp":
 		return "image/webp"
