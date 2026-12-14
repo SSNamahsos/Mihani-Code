@@ -370,4 +370,12 @@ func TestSlashLSPAndMapCommands(t *testing.T) {
 	if len(m.blocks) < 2 || !strings.Contains(m.blocks[len(m.blocks)-1].content, "func StartServer()") {
 		t.Fatalf("/map did not render workspace repo map: %+v", m.blocks)
 	}
+
+	m.command("/agents")
+	last := m.blocks[len(m.blocks)-1].content
+	for _, want := range []string{"explore", "reviewer", "architect", "coder", "worktree"} {
+		if !strings.Contains(last, want) {
+			t.Fatalf("/agents missing %q:\n%s", want, last)
+		}
+	}
 }

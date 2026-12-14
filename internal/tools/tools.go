@@ -145,9 +145,12 @@ var Registry = []Tool{
 		},
 	}, "path", "edits")},
 	{Name: ToolDeleteFile, Description: "Delete a file, or an entire directory including everything inside it (recursive). Always prefer this over bash rm/del/rmdir for deletions. Requires user approval.", Dangerous: true, Schema: objectSchema(map[string]any{"path": stringProperty("Path of the file or directory to delete (relative to workspace or absolute)")}, "path")},
-	{Name: ToolSubagent, Description: "Spawn a focused, read-only research subagent with its own fresh context window to investigate a subsystem, trace call chains, or answer a broad codebase question without filling your main context. Returns a concise findings summary.", Schema: objectSchema(map[string]any{
-		"prompt": stringProperty("Clear investigation task and what facts/paths/line numbers the subagent should return"),
-		"focus":  stringProperty("Optional directory or area to start inspecting (relative to workspace)"),
+	{Name: ToolSubagent, Description: "Spawn a focused subagent with its own fresh context window. Built-in profiles: explore (default, read-only researcher), reviewer (read-only code/bug audit), architect (read-only design plan), coder (isolated Git worktree worker that can edit & test safely). Also supports custom agents defined in .mihani/agents/*.md. Multiple subagents can run in parallel.", Schema: objectSchema(map[string]any{
+		"prompt":   stringProperty("Clear task description and what exact findings/paths/changes the subagent should return"),
+		"agent":    stringProperty("Optional subagent profile name: explore (default), reviewer, architect, coder, or a custom .mihani/agents/<name>.md"),
+		"focus":    stringProperty("Optional directory or file area to start inspecting (relative to workspace)"),
+		"model":    stringProperty("Optional model override for this subagent (default inherits active model)"),
+		"worktree": map[string]any{"type": "boolean", "description": "Optional: isolate the subagent in a dedicated Git worktree so it can safely edit files without touching the main working tree"},
 	}, "prompt")},
 	{Name: ToolAskUser, Description: "Ask the user a question mid-task and wait for their answer. The question is shown in the terminal as a menu: pick one of your options or type a custom answer. Use it whenever you genuinely need a user decision — ambiguous requirements, preferences, or a choice between approaches. You may ask several questions in a row; each answer is returned to you.", Schema: objectSchema(map[string]any{
 		"question": stringProperty("The question to ask the user"),

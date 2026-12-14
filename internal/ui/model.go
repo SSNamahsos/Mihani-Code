@@ -127,6 +127,8 @@ var commands = []commandItem{
 	{name: "/mcp", description: "Show configured MCP servers"},
 	{name: "/lsp", description: "Show detected language servers and live LSP status"},
 	{name: "/map", description: "Show AST/symbol Repo Map for this workspace (or a subfolder)"},
+	{name: "/agents", description: "List built-in and custom (.mihani/agents/*.md) subagents"},
+	{name: "/worktrees", description: "List or clean isolated subagent Git worktrees (/worktrees clean)"},
 	{name: "/skills", description: "List installed skills (auto-loaded by the AI)"},
 	{name: "/undo", description: "Restore the latest Mihani file snapshot"},
 	{name: "/compact", description: "Compact the conversation history now"},
@@ -2234,6 +2236,7 @@ func (m *Model) runTurnWithImages(ctx context.Context, prompt, modeName string, 
 			}
 			m.closeActiveAssistant()
 			m.closeActiveThinking()
+			a.ForceFreshConnection()
 		}
 		if attempt > 1 && a.HasTurnProgress(before) {
 			// Preserve all completed tool calls and assistant progress from
@@ -2404,7 +2407,9 @@ func (m *Model) handle(e agent.Event) {
 			b := m.blocks[idx]
 			b.content = e.ToolResult
 			b.invalidate()
-			if strings.TrimSpace(e.ToolResult) == "" {
+			if tools.Normalize(b.label) == tools.ToolSubagent {
+				// Keep the subagent's step label in m.activity.
+			} else if strings.TrimSpace(e.ToolResult) == "" {
 				m.activity = "running command · waiting for output"
 			} else {
 				m.activity = "running command"
