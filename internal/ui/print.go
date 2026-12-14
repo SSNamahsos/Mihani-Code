@@ -63,7 +63,11 @@ func RunPrint(cfg config.Config, prompt string, imagePaths ...string) error {
 	for attempt := 1; attempt <= maxTurnAttempts; attempt++ {
 		if attempt > 1 {
 			delay := turnBackoffs[minInt(attempt-2, len(turnBackoffs)-1)]
-			fmt.Fprintf(os.Stderr, "· reconnecting %d/%d · retry in %ds\n", attempt, maxTurnAttempts, int(delay.Seconds()))
+			reason := ""
+			if lastErr != nil {
+				reason = " (" + truncateText(firstLine(agent.DescribeError(lastErr)), 90) + ")"
+			}
+			fmt.Fprintf(os.Stderr, "· reconnecting %d/%d%s · retry in %ds\n", attempt, maxTurnAttempts, reason, int(delay.Seconds()))
 			select {
 			case <-time.After(delay):
 			case <-ctx.Done():

@@ -71,7 +71,8 @@ type Agent struct {
 	argsNudges    int    // per-turn nudges when tool arguments were not valid JSON
 	subagentDepth  int    // nesting depth (0 = main agent, >=1 = subagent)
 	watch          *idleWatch
-	forceFreshConn bool // next outgoing HTTP request dials a clean TCP/TLS socket
+	forceFreshConn    bool // next outgoing HTTP request dials a clean TCP/TLS socket
+	omitStreamOptions bool // drop optional stream_options after a failed attempt
 
 	lspMu     sync.Mutex
 	lspMgr    *lsp.Manager
@@ -396,6 +397,9 @@ func (a *Agent) openAIRequestFull(ctx context.Context, p config.Provider, useToo
 	if effort := a.Cfg.CurrentEffort(); effort != "" {
 		body["reasoning_effort"] = effort
 	}
+	if a.omitStreamOptions {
+		delete(body, "stream_options")
+	}
 	if useTools {
 		body["tools"] = a.openAITools()
 	}
@@ -432,6 +436,12 @@ func (a *Agent) openAIRequestFull(ctx context.Context, p config.Provider, useToo
 		}
 	}
 	defer resp.Body.Close()
+	// Fallback for gateways/proxies that ignore stream=true and return a single
+	// OpenAI JSON completion object (Content-Type: application/json). Without
+	// this, the SSE scanner skips every line and loops 10x on errEmptyResponse.
+	if ct := strings.ToLower(resp.Header.Get("Content-Type")); strings.Contains(ct, "application/json") && !strings.Contains(ct, "text/event-stream") {
+		return a.parseOpenAINonStreamResponse(resp.Body, emit)
+	}
 	var content strings.Builder
 	calls := map[int]*toolCallState{}
 	promptTokens, completionTokens, totalTokens := 0, 0, 0
@@ -508,7 +518,8 @@ func (a *Agent) openAIRequestFull(ctx context.Context, p config.Provider, useToo
 			if qerr := quotaFailure(402, msg, a.Cfg.CurrentModel); qerr != nil {
 				return nil, nil, 0, 0, 0, nil, qerr
 			}
-			return nil, nil, 0, 0, 0, nil, &providerHTTPError{status: 502, message: "provider stream error — " + msg}
+			status := classifyInlineSSEErrorStatus(chunk.Error.Type, fmt.Sprint(chunk.Error.Code), msg)
+			return nil, nil, 0, 0, 0, nil, &providerHTTPError{status: status, message: "provider stream error — " + msg}
 		}
 		// Keep every field the chunk actually carries. Assigning all three at
 		// once let a closing usage chunk that reports only completion tokens
@@ -632,6 +643,145 @@ func (a *Agent) openAIRequestFull(ctx context.Context, p config.Provider, useToo
 	return assistant, result, promptTokens, completionTokens, responseChars + argsChars, parseIssues, nil
 }
 
+// clientUserAgent identifies Mihani Code cleanly instead of Go's default
+// "Go-http-client/1.1", which Cloudflare Browser Integrity Check blocks with
+// Error 1010 and several reverse-proxy WAFs throttle.
+const clientUserAgent = "Mihani-Code/1.4.1"
+
+func debugHTTPEnabled() bool {
+	v := strings.TrimSpace(os.Getenv("MIHANI_DEBUG_HTTP"))
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
+// classifyInlineSSEErrorStatus maps an inline SSE {"error":{...}} payload to
+// an HTTP-equivalent status so client/content-filter errors fail fast instead
+// of burning 10 reconnect attempts.
+func classifyInlineSSEErrorStatus(errType, errCode, msg string) int {
+	combined := strings.ToLower(errType + " " + errCode + " " + msg)
+	switch {
+	case strings.Contains(combined, "rate_limit"), strings.Contains(combined, "too_many_requests"):
+		return http.StatusTooManyRequests
+	case strings.Contains(combined, "overloaded"), strings.Contains(combined, "timeout"),
+		strings.Contains(combined, "server_error"), strings.Contains(combined, "upstream_error"),
+		strings.Contains(combined, "unavailable"):
+		return http.StatusBadGateway
+	case strings.Contains(combined, "auth"), strings.Contains(combined, "invalid_api_key"),
+		strings.Contains(combined, "unauthorized"):
+		return http.StatusUnauthorized
+	case strings.Contains(combined, "content_filter"), strings.Contains(combined, "invalid_request"),
+		strings.Contains(combined, "bad_request"), strings.Contains(combined, "context_length"),
+		strings.Contains(combined, "permission"):
+		return http.StatusBadRequest
+	default:
+		return http.StatusBadRequest
+	}
+}
+
+// parseOpenAINonStreamResponse handles gateways that answer stream=true with a
+// standard non-streaming OpenAI JSON body.
+func (a *Agent) parseOpenAINonStreamResponse(body io.Reader, emit func(Event)) (map[string]any, []toolCall, int, int, int, []string, error) {
+	if a.watch != nil {
+		a.watch.stop()
+		a.watch = nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(body, 16*1024*1024))
+	if err != nil {
+		return nil, nil, 0, 0, 0, nil, err
+	}
+	var payload struct {
+		Choices []struct {
+			Message struct {
+				Role             string `json:"role"`
+				Content          string `json:"content"`
+				ReasoningContent string `json:"reasoning_content"`
+				Reasoning        string `json:"reasoning"`
+				ToolCalls        []struct {
+					ID       string `json:"id"`
+					Function struct {
+						Name      string `json:"name"`
+						Arguments string `json:"arguments"`
+					} `json:"function"`
+				} `json:"tool_calls"`
+			} `json:"message"`
+			FinishReason string `json:"finish_reason"`
+		} `json:"choices"`
+		Usage struct {
+			PromptTokens     int `json:"prompt_tokens"`
+			CompletionTokens int `json:"completion_tokens"`
+			TotalTokens      int `json:"total_tokens"`
+		} `json:"usage"`
+		Error *struct {
+			Message string `json:"message"`
+			Type    string `json:"type"`
+			Code    any    `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, nil, 0, 0, 0, nil, fmt.Errorf("provider returned unexpected JSON: %s", clip(strings.TrimSpace(string(raw)), 200))
+	}
+	if payload.Error != nil && strings.TrimSpace(payload.Error.Message) != "" {
+		msg := payload.Error.Message
+		if payload.Error.Type != "" {
+			msg = payload.Error.Type + ": " + msg
+		}
+		if looksLikeMissingModel(500, msg) {
+			return nil, nil, 0, 0, 0, nil, &providerModelError{
+				message: "The model \"" + a.Cfg.CurrentModel + "\" is not available on this provider right now — pick another one with /models.",
+			}
+		}
+		if qerr := quotaFailure(402, msg, a.Cfg.CurrentModel); qerr != nil {
+			return nil, nil, 0, 0, 0, nil, qerr
+		}
+		status := classifyInlineSSEErrorStatus(payload.Error.Type, fmt.Sprint(payload.Error.Code), msg)
+		return nil, nil, 0, 0, 0, nil, &providerHTTPError{status: status, message: "provider error — " + msg}
+	}
+	if len(payload.Choices) == 0 {
+		return nil, nil, 0, 0, 0, nil, errEmptyResponse
+	}
+	ch := payload.Choices[0]
+	a.lastFinish = ch.FinishReason
+	responseChars, argsChars := 0, 0
+	if ch.Message.ReasoningContent != "" || ch.Message.Reasoning != "" {
+		part := ch.Message.ReasoningContent + ch.Message.Reasoning
+		responseChars += len(part)
+		emit(Event{Kind: "reasoning", Text: part})
+	}
+	assistant := map[string]any{"role": "assistant", "content": nil}
+	if ch.Message.Content != "" {
+		assistant["content"] = ch.Message.Content
+		responseChars += len(ch.Message.Content)
+		emit(Event{Kind: "text", Text: ch.Message.Content})
+	}
+	var result []toolCall
+	var rawCalls []map[string]any
+	var parseIssues []string
+	for i, tc := range ch.Message.ToolCalls {
+		argsChars += len(tc.Function.Arguments)
+		input, ok := parseToolArguments(tc.Function.Arguments)
+		if !ok {
+			parseIssues = append(parseIssues, tc.Function.Name)
+			continue
+		}
+		id := tc.ID
+		if id == "" {
+			id = fmt.Sprintf("call_%d_%d", i, time.Now().UnixNano())
+		}
+		result = append(result, toolCall{ID: id, Name: tc.Function.Name, Input: input})
+		rawCalls = append(rawCalls, map[string]any{"id": id, "type": "function", "function": map[string]any{"name": tc.Function.Name, "arguments": tc.Function.Arguments}})
+	}
+	if len(rawCalls) > 0 {
+		assistant["tool_calls"] = rawCalls
+	}
+	promptTok, compTok, totalTok := payload.Usage.PromptTokens, payload.Usage.CompletionTokens, payload.Usage.TotalTokens
+	if totalTok == 0 {
+		totalTok = promptTok + compTok
+	}
+	if promptTok == 0 && totalTok > compTok {
+		promptTok = totalTok - compTok
+	}
+	return assistant, result, promptTok, compTok, responseChars + argsChars, parseIssues, nil
+}
+
 // postStream issues the chat request and returns a 2xx streaming response. The
 // idle watchdog it installs stays armed for the following scanner loop.
 func (a *Agent) postStream(ctx context.Context, url string, body map[string]any, _ bool) (*http.Response, error) {
@@ -652,7 +802,8 @@ func (a *Agent) postStream(ctx context.Context, url string, body map[string]any,
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("Accept", "text/event-stream, application/json")
+	req.Header.Set("User-Agent", clientUserAgent)
 	if a.forceFreshConn {
 		// Reconnect attempts always open a fresh TCP/TLS connection instead of
 		// risking a half-open pooled socket behind a reverse proxy or NAT.
@@ -662,16 +813,33 @@ func (a *Agent) postStream(ctx context.Context, url string, body map[string]any,
 	if key := a.Cfg.Key(a.Cfg.CurrentProvider); key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
+	debug := debugHTTPEnabled()
+	start := time.Now()
+	toolCount := 0
+	if ts, ok := body["tools"].([]map[string]any); ok {
+		toolCount = len(ts)
+	}
 	resp, err := a.client().Do(req)
 	if err != nil {
+		if debug {
+			fmt.Fprintf(os.Stderr, "[mihani-http] POST %s model=%q body=%dB tools=%d ua=%s -> ERR (%dms): %v\n",
+				url, a.Cfg.CurrentModel, len(b), toolCount, clientUserAgent, time.Since(start).Milliseconds(), err)
+		}
 		err = classifyStream(watch, ctx, err)
 		watch.stop()
 		ResetConnections()
 		return nil, err
 	}
 	watch.beat()
+	if debug {
+		fmt.Fprintf(os.Stderr, "[mihani-http] POST %s model=%q body=%dB tools=%d ua=%s -> HTTP %d ct=%q (%dms)\n",
+			url, a.Cfg.CurrentModel, len(b), toolCount, clientUserAgent, resp.StatusCode, resp.Header.Get("Content-Type"), time.Since(start).Milliseconds())
+	}
 	if resp.StatusCode >= 300 {
 		err := providerError(resp, a.Cfg.CurrentModel)
+		if debug {
+			fmt.Fprintf(os.Stderr, "[mihani-http] error detail: %v\n", err)
+		}
 		resp.Body.Close()
 		watch.stop()
 		return nil, err
@@ -857,6 +1025,7 @@ func (a *Agent) anthropicRequest(ctx context.Context, p config.Provider, mode st
 		return nil, nil, 0, 0, 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", clientUserAgent)
 	req.Header.Set("x-api-key", a.Cfg.Key(a.Cfg.CurrentProvider))
 	req.Header.Set("anthropic-version", "2023-06-01")
 	resp, err := a.client().Do(req)
@@ -1462,9 +1631,11 @@ func ResetConnections() {
 }
 
 // ForceFreshConnection marks the next outgoing request on this Agent to close
-// and re-dial a fresh TCP socket (used before reconnect retries).
+// and re-dial a fresh TCP socket (used before reconnect retries) and drops
+// optional stream_options in case the gateway rejected it silently.
 func (a *Agent) ForceFreshConnection() {
 	a.forceFreshConn = true
+	a.omitStreamOptions = true
 	ResetConnections()
 }
 

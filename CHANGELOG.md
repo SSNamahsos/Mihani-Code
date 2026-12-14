@@ -2,6 +2,14 @@
 
 All notable changes to Mihani Code are documented here.
 
+## v1.4.1
+
+### Fixed
+- **Replaced Go's default `Go-http-client/1.1` User-Agent across all API clients.** Every request to OpenAI-compatible endpoints, Anthropic endpoints, `/models`, and Mihani account endpoints now sends `User-Agent: Mihani-Code/1.4.1`, fixing Cloudflare Error 1010 blocks on `mihani-circle.ir` and WAF throttling on `iran.mihani-circle.ir`.
+- **Non-streaming `application/json` response fallback.** When a proxy or upstream answers a `stream: true` request with a standard `application/json` completion object instead of SSE `data:` chunks, Mihani now parses it cleanly instead of looping 10× on `errEmptyResponse`.
+- **Fail fast on non-retriable inline SSE errors (`content_filter_error`, `invalid_request_error`, etc.).** Inline SSE error events are now classified accurately instead of unconditionally returning HTTP 502 and triggering reconnect loops.
+- **Automatic `stream_options` fallback on reconnect + visible reconnect reasons & `MIHANI_DEBUG_HTTP=1`.** Reconnect retries drop optional `stream_options` automatically, surface the exact short failure reason on `reconnecting` lines (both TUI and `-p` mode), and support `MIHANI_DEBUG_HTTP=1` for wire-level HTTP diagnostics without leaking credentials.
+
 ## v1.4.0
 
 ### Added
