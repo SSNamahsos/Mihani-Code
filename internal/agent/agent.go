@@ -4,10 +4,12 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -20,6 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/SSNamahsos/Mihani-Code/internal/agents"
 	"github.com/SSNamahsos/Mihani-Code/internal/config"
 	"github.com/SSNamahsos/Mihani-Code/internal/gitx"
 	"github.com/SSNamahsos/Mihani-Code/internal/lsp"
@@ -66,8 +69,9 @@ type Agent struct {
 	proseNudges   int    // per-turn nudges when the model dumps file content as text
 	botchedNudges int    // per-turn nudges when a tool call was botched (unparseable)
 	argsNudges    int    // per-turn nudges when tool arguments were not valid JSON
-	subagentDepth int    // nesting depth (0 = main agent, >=1 = subagent)
-	watch         *idleWatch
+	subagentDepth  int    // nesting depth (0 = main agent, >=1 = subagent)
+	watch          *idleWatch
+	forceFreshConn bool // next outgoing HTTP request dials a clean TCP/TLS socket
 
 	lspMu     sync.Mutex
 	lspMgr    *lsp.Manager
@@ -475,9 +479,36 @@ func (a *Agent) openAIRequestFull(ctx context.Context, p config.Provider, useToo
 				CompletionTokens int `json:"completion_tokens"`
 				TotalTokens      int `json:"total_tokens"`
 			} `json:"usage"`
+			Error *struct {
+				Message string `json:"message"`
+				Type    string `json:"type"`
+				Code    any    `json:"code"`
+			} `json:"error"`
 		}
 		if json.Unmarshal([]byte(data), &chunk) != nil {
 			continue
+		}
+		// Some OpenAI-compatible proxies return HTTP 200 SSE and then emit an
+		// inline error event instead of choices. Surface it directly so
+		// non-retriable errors fail fast instead of looping on errEmptyResponse.
+		if chunk.Error != nil && strings.TrimSpace(chunk.Error.Message) != "" {
+			if a.watch != nil {
+				a.watch.stop()
+				a.watch = nil
+			}
+			msg := chunk.Error.Message
+			if chunk.Error.Type != "" {
+				msg = chunk.Error.Type + ": " + msg
+			}
+			if looksLikeMissingModel(500, msg) {
+				return nil, nil, 0, 0, 0, nil, &providerModelError{
+					message: "The model \"" + a.Cfg.CurrentModel + "\" is not available on this provider right now — pick another one with /models.",
+				}
+			}
+			if qerr := quotaFailure(402, msg, a.Cfg.CurrentModel); qerr != nil {
+				return nil, nil, 0, 0, 0, nil, qerr
+			}
+			return nil, nil, 0, 0, 0, nil, &providerHTTPError{status: 502, message: "provider stream error — " + msg}
 		}
 		// Keep every field the chunk actually carries. Assigning all three at
 		// once let a closing usage chunk that reports only completion tokens
@@ -531,6 +562,7 @@ func (a *Agent) openAIRequestFull(ctx context.Context, p config.Provider, useToo
 		watch := a.currentWatch()
 		a.watch = nil
 		watch.stop()
+		ResetConnections()
 		return nil, nil, 0, 0, 0, nil, classifyStream(watch, ctx, err)
 	}
 	// The stream is fully consumed: disarm the idle watchdog so its timer
@@ -620,6 +652,13 @@ func (a *Agent) postStream(ctx context.Context, url string, body map[string]any,
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	if a.forceFreshConn {
+		// Reconnect attempts always open a fresh TCP/TLS connection instead of
+		// risking a half-open pooled socket behind a reverse proxy or NAT.
+		req.Close = true
+		a.forceFreshConn = false
+	}
 	if key := a.Cfg.Key(a.Cfg.CurrentProvider); key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
@@ -627,6 +666,7 @@ func (a *Agent) postStream(ctx context.Context, url string, body map[string]any,
 	if err != nil {
 		err = classifyStream(watch, ctx, err)
 		watch.stop()
+		ResetConnections()
 		return nil, err
 	}
 	watch.beat()
@@ -1041,7 +1081,7 @@ func (a *Agent) runTool(ctx context.Context, rawName string, input map[string]an
 		return a.askUser(ctx, input, emit)
 	}
 	if name == tools.ToolSubagent {
-		return a.runSubagent(ctx, input, id, emit)
+		return a.runSubagent(ctx, input, id, approve, emit)
 	}
 	definition := tools.Lookup(name)
 	if preview := tools.Preview(name, input, a.Root); preview != "" {
@@ -1380,27 +1420,53 @@ func (s *streamMeter) update(responseChars int, emit func(Event)) {
 
 // streamIdleTimeout is how long a streamed reply may go without delivering any
 // bytes before Mihani drops that stream and lets the reconnect loop retry. It
-// is a gap between data, not a cap on the reply: a deadline on the whole
-// request cut healthy long thinking runs off mid-answer and the user saw an
-// unexplained "reconnecting" every few minutes. Overridable in tests.
-var streamIdleTimeout = 3 * time.Minute
+// is a gap between data, not a cap on the reply. Overridable in tests.
+var streamIdleTimeout = 90 * time.Second
 
-// firstByteTimeout bounds only the wait for the provider to answer the
-// request line, before any streaming has started.
-const firstByteTimeout = 3 * time.Minute
+// firstByteTimeout bounds the wait for the provider to answer the response
+// headers before streaming starts.
+const firstByteTimeout = 75 * time.Second
+
+// streamingTransport is dedicated to SSE provider requests.
+// HTTP/2 multiplexing is deliberately disabled (TLSNextProto empty +
+// ForceAttemptHTTP2 false) because half-open HTTP/2 connections behind
+// reverse proxies / NATs / restrictive networks silently blackhole every
+// subsequent request on the same multiplexed socket, causing infinite
+// "reconnecting" loops. HTTP/1.1 with short idle-conn lifetime and explicit
+// pool resets on error eliminates zombie-socket freezes completely.
+var streamingTransport = &http.Transport{
+	Proxy: http.ProxyFromEnvironment,
+	DialContext: (&net.Dialer{
+		Timeout:   15 * time.Second,
+		KeepAlive: 15 * time.Second,
+	}).DialContext,
+	ForceAttemptHTTP2:     false,
+	TLSNextProto:          map[string]func(authority string, c *tls.Conn) http.RoundTripper{},
+	MaxIdleConns:          16,
+	MaxIdleConnsPerHost:   4,
+	IdleConnTimeout:       20 * time.Second,
+	TLSHandshakeTimeout:   15 * time.Second,
+	ExpectContinueTimeout: 2 * time.Second,
+	ResponseHeaderTimeout: firstByteTimeout,
+}
 
 // streamingClient is the shared client for provider calls. It deliberately has
 // no overall Timeout — the request context still cancels instantly on user
-// interrupt, and the idle watchdog below handles a stream that hangs.
-var streamingClient = func() *http.Client {
-	transport, ok := http.DefaultTransport.(*http.Transport)
-	if !ok {
-		return &http.Client{}
-	}
-	clone := transport.Clone()
-	clone.ResponseHeaderTimeout = firstByteTimeout
-	return &http.Client{Transport: clone}
-}()
+// interrupt, and the idle watchdog handles a stream that hangs.
+var streamingClient = &http.Client{Transport: streamingTransport}
+
+// ResetConnections closes all idle pooled sockets on the shared streaming
+// transport so the next retry always dials a clean TCP/TLS connection.
+func ResetConnections() {
+	streamingTransport.CloseIdleConnections()
+}
+
+// ForceFreshConnection marks the next outgoing request on this Agent to close
+// and re-dial a fresh TCP socket (used before reconnect retries).
+func (a *Agent) ForceFreshConnection() {
+	a.forceFreshConn = true
+	ResetConnections()
+}
 
 func (a *Agent) client() *http.Client {
 	if a.Client != nil {
@@ -2146,6 +2212,20 @@ func workspaceContext(root string) string {
 		b.WriteString("\n\n# Skills\nThe following skills are installed. When a task matches a skill's description, use the Mihani_Read_File tool to open its SKILL.md path and follow the instructions inside it before proceeding; do not guess at what a skill does.")
 		for _, skill := range found {
 			b.WriteString("\n- " + skill.Name + ": " + skill.Description + "  (file: " + skill.Path + ")")
+		}
+	}
+	if profiles := agents.Discover(root); len(profiles) > 0 {
+		var custom []agents.Profile
+		for _, p := range profiles {
+			if p.Source != "built-in" {
+				custom = append(custom, p)
+			}
+		}
+		if len(custom) > 0 {
+			b.WriteString("\n\n# Custom Subagents (invoke via Mihani_Subagent with agent=\"<name>\")")
+			for _, p := range custom {
+				b.WriteString("\n- " + p.Name + " (" + p.Mode + "): " + p.Description)
+			}
 		}
 	}
 	if servers := mcp.Discover(root); len(servers) > 0 {

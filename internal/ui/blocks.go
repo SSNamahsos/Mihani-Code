@@ -460,7 +460,14 @@ func summarizeInput(rawName string, input map[string]any) string {
 		}
 		return p
 	case tools.ToolSubagent:
-		return get("prompt", "task")
+		task := get("prompt", "task")
+		if ag := get("agent"); ag != "" {
+			if task != "" {
+				return fmt.Sprintf("[%s] %s", ag, task)
+			}
+			return "[" + ag + "]"
+		}
+		return task
 	case tools.ToolSearchFiles, tools.ToolGrep:
 		if p := get("pattern"); p != "" {
 			if dir := get("path"); dir != "" && dir != "." {

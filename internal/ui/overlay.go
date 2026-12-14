@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/SSNamahsos/Mihani-Code/internal/agent"
+	"github.com/SSNamahsos/Mihani-Code/internal/agents"
 	customcmds "github.com/SSNamahsos/Mihani-Code/internal/commands"
 	"github.com/SSNamahsos/Mihani-Code/internal/config"
 	"github.com/SSNamahsos/Mihani-Code/internal/gitx"
@@ -879,6 +880,60 @@ func (m *Model) command(s string) tea.Cmd {
 		} else {
 			m.appendBlock(&block{kind: blockInfo, content: out})
 		}
+
+	case "/agents":
+		profiles := agents.Discover(m.root)
+		var b strings.Builder
+		b.WriteString("Subagents (invoked via Mihani_Subagent)\n")
+		for _, p := range profiles {
+			tag := p.Mode
+			if p.Worktree {
+				tag += ", worktree"
+			}
+			if p.Model != "" {
+				tag += ", model=" + p.Model
+			}
+			src := "built-in"
+			if p.Source != "built-in" {
+				src = "custom"
+			}
+			fmt.Fprintf(&b, "  %-12s [%s · %s]\n    %s\n", p.Name, tag, src, p.Description)
+		}
+		b.WriteString("\nAdd custom agents in .mihani/agents/<name>.md (or ~/.mihani/agents/<name>.md).")
+		m.appendBlock(&block{kind: blockInfo, content: b.String()})
+
+	case "/worktrees":
+		arg := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(s), fields[0])))
+		wts, err := gitx.ListMihaniWorktrees(context.Background(), m.root)
+		if err != nil {
+			m.appendBlock(&block{kind: blockInfo, content: "worktrees: not inside a git repository"})
+			break
+		}
+		if len(wts) == 0 {
+			m.appendBlock(&block{kind: blockInfo, content: "no active Mihani subagent worktrees"})
+			break
+		}
+		if arg == "clean" || arg == "prune" || arg == "rm" {
+			removed := 0
+			for _, wt := range wts {
+				if gitx.RemoveWorktree(context.Background(), m.root, wt) == nil {
+					removed++
+				}
+			}
+			m.appendBlock(&block{kind: blockInfo, content: fmt.Sprintf("removed %d subagent worktree(s)", removed)})
+			break
+		}
+		var b strings.Builder
+		b.WriteString("Subagent Git Worktrees\n")
+		for _, wt := range wts {
+			state := "clean"
+			if wt.Dirty {
+				state = "modified"
+			}
+			fmt.Fprintf(&b, "  %-32s (%s)  %s\n", wt.Branch, state, wt.Path)
+		}
+		b.WriteString("\nRun /worktrees clean to remove all subagent worktrees.")
+		m.appendBlock(&block{kind: blockInfo, content: b.String()})
 
 	case "/skills":
 		found := skills.Discover(m.root)

@@ -69,6 +69,7 @@ func RunPrint(cfg config.Config, prompt string, imagePaths ...string) error {
 			case <-ctx.Done():
 				return ctx.Err()
 			}
+			a.ForceFreshConnection()
 		}
 		approveFn := func(name string, input map[string]any) bool {
 			if cfg.MihaniMode || cfg.AutoConfirm {

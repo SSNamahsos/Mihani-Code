@@ -2,6 +2,19 @@
 
 All notable changes to Mihani Code are documented here.
 
+## v1.4.0
+
+### Added
+- **Upgraded Subagent System (`internal/agents`, `internal/gitx/worktree.go`, `Mihani_Subagent`).**
+  - **Built-in specialized profiles:** `explore` (read-only codebase researcher), `reviewer` (bug/security/diff audit), `architect` (system design & planning), and `coder` (isolated write-capable worker).
+  - **Custom subagents (`.mihani/agents/*.md` & `~/.mihani/agents/*.md`):** define custom roles with YAML frontmatter (`name`, `description`, `mode`, `model`, `max_iterations`, `worktree`).
+  - **Git Worktree isolation:** `coder` (or `worktree: true`) subagents execute inside an isolated `.mihani/worktrees/<id>` branch so parallel workers can edit and test safely without touching your working tree; unchanged worktrees auto-clean, and modified ones report branch + diff summary.
+  - **Live step streaming & retry resilience:** subagents stream step-by-step progress into their tool card, support per-call `model` overrides, and automatically retry transient network drops with context preserved.
+  - **New slash commands:** `/agents` lists all built-in and custom subagents; `/worktrees [clean]` inspects or cleans subagent Git worktrees.
+
+### Fixed
+- **Eliminated stuck-on-reconnecting freezes on Iran servers.** Replaced the shared HTTP/2 transport with a dedicated HTTP/1.1 SSE transport (`ForceAttemptHTTP2: false`, `IdleConnTimeout: 20s`, `ResponseHeaderTimeout: 75s`, `streamIdleTimeout: 90s`), added explicit connection-pool resets + fresh TCP dial (`req.Close = true`) on every reconnect attempt so half-open proxy/NAT sockets can never poison subsequent retries, and added inline OpenAI SSE `error` event parsing so server-side errors surface immediately instead of looping.
+
 ## v1.3.0
 
 ### Added
