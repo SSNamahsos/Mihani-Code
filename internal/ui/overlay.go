@@ -14,8 +14,10 @@ import (
 	customcmds "github.com/SSNamahsos/Mihani-Code/internal/commands"
 	"github.com/SSNamahsos/Mihani-Code/internal/config"
 	"github.com/SSNamahsos/Mihani-Code/internal/gitx"
+	"github.com/SSNamahsos/Mihani-Code/internal/lsp"
 	"github.com/SSNamahsos/Mihani-Code/internal/mcp"
 	"github.com/SSNamahsos/Mihani-Code/internal/mihaniapi"
+	"github.com/SSNamahsos/Mihani-Code/internal/repomap"
 	"github.com/SSNamahsos/Mihani-Code/internal/rtl"
 	"github.com/SSNamahsos/Mihani-Code/internal/secrets"
 	"github.com/SSNamahsos/Mihani-Code/internal/session"
@@ -841,6 +843,42 @@ func (m *Model) command(s string) tea.Cmd {
 			fmt.Fprintf(&b, "  %-14s %s\n", server.Name, endpoint)
 		}
 		m.appendBlock(&block{kind: blockInfo, content: strings.TrimRight(b.String(), "\n")})
+
+	case "/lsp":
+		var statuses []lsp.ServerStatus
+		if m.agent != nil {
+			statuses = m.agent.LSP().Status()
+		} else {
+			statuses = lsp.DetectWorkspace(m.root, nil)
+		}
+		if len(statuses) == 0 {
+			m.appendBlock(&block{kind: blockInfo, content: "no supported LSP source languages detected in this workspace"})
+			break
+		}
+		var b strings.Builder
+		b.WriteString("Language Servers (LSP)\n")
+		for _, st := range statuses {
+			state := "not installed"
+			if st.Running {
+				state = "● running"
+			} else if st.Installed {
+				state = "○ ready (starts on edit or Mihani_LSP)"
+			}
+			fmt.Fprintf(&b, "  %-11s %-26s %s (%d files)\n", st.Language, st.Server, state, st.Files)
+		}
+		m.appendBlock(&block{kind: blockInfo, content: strings.TrimRight(b.String(), "\n")})
+
+	case "/map":
+		sub := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(s), fields[0]))
+		out := repomap.Build(m.root, repomap.Options{
+			SubPath:  sub,
+			MaxChars: 6000,
+		})
+		if out == "" {
+			m.appendBlock(&block{kind: blockInfo, content: "no supported source files found to map"})
+		} else {
+			m.appendBlock(&block{kind: blockInfo, content: out})
+		}
 
 	case "/skills":
 		found := skills.Discover(m.root)

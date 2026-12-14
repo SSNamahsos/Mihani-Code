@@ -49,6 +49,8 @@ func (a *Agent) runSubagent(ctx context.Context, input map[string]any, id string
 		Client:        a.Client,
 		MaxIterations: subagentMaxIterations,
 		subagentDepth: a.subagentDepth + 1,
+		lspMgr:        a.LSP(),
+		sharedLSP:     true,
 	}
 	defer child.Close()
 

@@ -22,9 +22,11 @@ import (
 
 	"github.com/SSNamahsos/Mihani-Code/internal/config"
 	"github.com/SSNamahsos/Mihani-Code/internal/gitx"
+	"github.com/SSNamahsos/Mihani-Code/internal/lsp"
 	"github.com/SSNamahsos/Mihani-Code/internal/mcp"
 	"github.com/SSNamahsos/Mihani-Code/internal/pricing"
 	"github.com/SSNamahsos/Mihani-Code/internal/providers"
+	"github.com/SSNamahsos/Mihani-Code/internal/repomap"
 	"github.com/SSNamahsos/Mihani-Code/internal/secrets"
 	"github.com/SSNamahsos/Mihani-Code/internal/skills"
 	"github.com/SSNamahsos/Mihani-Code/internal/tools"
@@ -66,6 +68,23 @@ type Agent struct {
 	argsNudges    int    // per-turn nudges when tool arguments were not valid JSON
 	subagentDepth int    // nesting depth (0 = main agent, >=1 = subagent)
 	watch         *idleWatch
+
+	lspMu     sync.Mutex
+	lspMgr    *lsp.Manager
+	sharedLSP bool // true on child subagents borrowing parent's LSP manager
+}
+
+// LSP returns the workspace's lazy LSP manager, initializing it on first use.
+func (a *Agent) LSP() *lsp.Manager {
+	if a == nil || a.Root == "" {
+		return nil
+	}
+	a.lspMu.Lock()
+	defer a.lspMu.Unlock()
+	if a.lspMgr == nil {
+		a.lspMgr = lsp.NewManager(a.Root)
+	}
+	return a.lspMgr
 }
 
 func (a *Agent) Reset()                           { a.history = nil; a.tokens = 0 }
@@ -929,7 +948,8 @@ func isParallelSafe(rawName string) bool {
 	switch tools.Normalize(rawName) {
 	case tools.ToolReadFile, tools.ToolListDir, tools.ToolSearchFiles,
 		tools.ToolGrep, tools.ToolGlob, tools.ToolImageReader,
-		tools.ToolWebSearch, tools.ToolWebFetch, tools.ToolSubagent:
+		tools.ToolWebSearch, tools.ToolWebFetch, tools.ToolSubagent,
+		tools.ToolLSP, tools.ToolRepoMap:
 		return true
 	}
 	return false
@@ -1052,7 +1072,7 @@ func (a *Agent) runTool(ctx context.Context, rawName string, input map[string]an
 			}
 		}
 	} else {
-		runner := tools.Runner{Root: a.Root}
+		runner := tools.Runner{Root: a.Root, LSP: a.LSP()}
 		if name == tools.ToolBash {
 			runner.OnOutput = func(text string) {
 				emit(Event{Kind: "tool_output", Tool: name, ToolResult: text, ToolCallID: id})
@@ -1478,6 +1498,14 @@ func (a *Agent) Close() {
 		_ = client.Close()
 	}
 	a.mcp = nil
+	a.lspMu.Lock()
+	mgr := a.lspMgr
+	shared := a.sharedLSP
+	a.lspMgr = nil
+	a.lspMu.Unlock()
+	if mgr != nil && !shared {
+		mgr.Close()
+	}
 }
 
 // providerHTTPError wraps a non-2xx provider response so the UI can tell a
@@ -2079,10 +2107,41 @@ func SystemPrompt(mode, root string) string {
 	return b.String()
 }
 
-const basePrompt = "You are Mihani Code, a concise terminal coding agent. Inspect before editing. Explain changes briefly. Never claim a change was made unless a tool succeeded. Keep output practical. Prefer Mihani_Edit_File (or Mihani_Multi_Edit for several changes in one file) over rewriting whole files. File writes and edits automatically report [diagnostics] if syntax errors are detected — fix them immediately. For broad codebase exploration that would otherwise fill your context, delegate read-only research to Mihani_Subagent. NEVER paste full file content in your reply — create or modify files only with the Mihani_Write_File/Mihani_Edit_File/Mihani_Multi_Edit tools (several smaller calls for large files); chat text is for explanations and summaries. Use markdown formatting in responses. For multi-step work (3+ steps), create a visible task list with the Mihani_Todo_Write tool up front and update item statuses (pending, in_progress, done) as you progress. When a decision genuinely needs the user, use the Mihani_Ask_User tool with concrete options instead of guessing. You have exactly the tools listed in the tool section. Be strictly honest: never claim you read, wrote, or ran something unless the matching tool actually returned a result this session, and never invent a tool_result. If a tool you were told about is not actually present in your tool list for this session, say so plainly and suggest the best alternative instead of pretending to have used it; if a tool call is rejected, correct the arguments against the listed schema and continue rather than giving up. When Mihani_Bash runs a command that does not exit, such as a game, a server, or a script waiting for input, the process tree is stopped at the time limit and the tool result tells you why it stopped and what it printed. Read that report before you decide the script failed, and do not start the same long-running program again in a loop."
+const basePrompt = "You are Mihani Code, a concise terminal coding agent. Inspect before editing. Explain changes briefly. Never claim a change was made unless a tool succeeded. Keep output practical. Prefer Mihani_Edit_File (or Mihani_Multi_Edit for several changes in one file) over rewriting whole files. File writes and edits automatically report [diagnostics] or [lsp diagnostics] if syntax or type errors are detected — fix them immediately. Use Mihani_Repo_Map to inspect codebase architecture with minimal tokens, and Mihani_LSP (definition, references, hover, symbols, diagnostics) for exact IDE-grade navigation and type checking whenever a language server is installed. For broad codebase exploration that would otherwise fill your context, delegate read-only research to Mihani_Subagent. NEVER paste full file content in your reply — create or modify files only with the Mihani_Write_File/Mihani_Edit_File/Mihani_Multi_Edit tools (several smaller calls for large files); chat text is for explanations and summaries. Use markdown formatting in responses. For multi-step work (3+ steps), create a visible task list with the Mihani_Todo_Write tool up front and update item statuses (pending, in_progress, done) as you progress. When a decision genuinely needs the user, use the Mihani_Ask_User tool with concrete options instead of guessing. You have exactly the tools listed in the tool section. Be strictly honest: never claim you read, wrote, or ran something unless the matching tool actually returned a result this session, and never invent a tool_result. If a tool you were told about is not actually present in your tool list for this session, say so plainly and suggest the best alternative instead of pretending to have used it; if a tool call is rejected, correct the arguments against the listed schema and continue rather than giving up. When Mihani_Bash runs a command that does not exit, such as a game, a server, or a script waiting for input, the process tree is stopped at the time limit and the tool result tells you why it stopped and what it printed. Read that report before you decide the script failed, and do not start the same long-running program again in a loop."
+
+var (
+	repoMapCacheMu   sync.Mutex
+	repoMapCacheRoot string
+	repoMapCacheAt   time.Time
+	repoMapCacheText string
+)
+
+func cachedRepoMap(root string) string {
+	if root == "" {
+		return ""
+	}
+	repoMapCacheMu.Lock()
+	if repoMapCacheRoot == root && time.Since(repoMapCacheAt) < 30*time.Second {
+		cached := repoMapCacheText
+		repoMapCacheMu.Unlock()
+		return cached
+	}
+	repoMapCacheMu.Unlock()
+
+	built := repomap.Build(root, repomap.Options{MaxChars: 3200, MaxFiles: 600})
+	repoMapCacheMu.Lock()
+	repoMapCacheRoot = root
+	repoMapCacheAt = time.Now()
+	repoMapCacheText = built
+	repoMapCacheMu.Unlock()
+	return built
+}
 
 func workspaceContext(root string) string {
 	var b strings.Builder
+	if rm := cachedRepoMap(root); rm != "" {
+		b.WriteString("\n\n# Repository Map (key files & symbols)\n" + rm)
+	}
 	if found := skills.Discover(root); len(found) > 0 {
 		b.WriteString("\n\n# Skills\nThe following skills are installed. When a task matches a skill's description, use the Mihani_Read_File tool to open its SKILL.md path and follow the instructions inside it before proceeding; do not guess at what a skill does.")
 		for _, skill := range found {

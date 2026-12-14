@@ -90,8 +90,8 @@ func (m *Model) welcome() string {
 
 func (m *Model) homeCard() string {
 	const col = 48
-	newsHead := "New in 1.2"
-	newsBody := "Image prompts (drag-drop, alt+v clipboard, @image), cleaner welcome screen, live sidebar (ctrl+b), /diff viewer, and subagent research."
+	newsHead := "New in 1.3"
+	newsBody := "Real LSP code intelligence (/lsp, live type diagnostics), AST Repo Map (/map), Iran/Global server toggle, and multimodal image prompts."
 	if m.updateReady() {
 		newsHead = m.updateLatest.Tag + " is available"
 		newsBody = "Click Changelog to read what is new and install it."

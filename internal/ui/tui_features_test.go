@@ -351,3 +351,23 @@ func TestSettingsMihaniServerSwitchesBetweenIranAndGlobal(t *testing.T) {
 			reloaded.Region(), reloaded.Providers[config.BuiltinPrimary].BaseURL)
 	}
 }
+
+func TestSlashLSPAndMapCommands(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "server.go"), []byte("package srv\n\ntype Server struct{}\nfunc StartServer() {}\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	m := newTestModel(110, 34)
+	m.root = root
+	m.agent.Root = root
+
+	m.command("/lsp")
+	if len(m.blocks) == 0 || !strings.Contains(m.blocks[len(m.blocks)-1].content, "gopls") {
+		t.Fatalf("/lsp did not report detected gopls: %+v", m.blocks)
+	}
+
+	m.command("/map")
+	if len(m.blocks) < 2 || !strings.Contains(m.blocks[len(m.blocks)-1].content, "func StartServer()") {
+		t.Fatalf("/map did not render workspace repo map: %+v", m.blocks)
+	}
+}

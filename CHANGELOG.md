@@ -2,6 +2,17 @@
 
 All notable changes to Mihani Code are documented here.
 
+## v1.3.0
+
+### Added
+- **Real Language Server Protocol (LSP) engine (`internal/lsp` & `Mihani_LSP`).** Pure-Go JSON-RPC 2.0 LSP client with automatic PATH detection for `gopls`, `typescript-language-server`/`vtsls`, `basedpyright`/`pyright`/`pylsp`, `rust-analyzer`, `clangd`, `dart language-server`, `csharp-ls`, and `intelephense`:
+  - **Live post-edit type & compiler diagnostics:** `Mihani_Write_File`, `Mihani_Edit_File`, and `Mihani_Multi_Edit` now automatically surface real cross-file LSP errors and warnings (`[lsp diagnostics]`) right after edits.
+  - **IDE-grade navigation tool (`Mihani_LSP`):** supports `definition`, `references`, `hover`, `symbols`, `workspace_symbols`, `diagnostics`, and `status` — shared cleanly with read-only subagents and shut down gracefully on exit.
+  - **`/lsp` command & sidebar status:** inspect detected workspace languages, installed language servers, and active LSP processes directly in the terminal.
+- **AST & Multi-Language Symbol Repo Map (`internal/repomap` & `Mihani_Repo_Map`).** Pure-Go codebase mapper using Go's stdlib `go/ast` for exact Go signatures plus multi-language extractors for TypeScript/JavaScript, Python, Rust, Dart, Java/Kotlin/C#, C/C++, PHP, and Ruby:
+  - Ranks files by cross-file symbol reference centrality, entrypoint importance, and optional `query`/`path` focus within a strict token budget.
+  - Automatically injects a compact cached architectural map into the agent's workspace context on Turn 1, and exposes both `Mihani_Repo_Map` (for zooming into subfolders/queries) and the `/map [path]` slash command.
+
 ## v1.2.2
 
 ### Added

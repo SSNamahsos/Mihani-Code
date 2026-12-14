@@ -20,6 +20,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/SSNamahsos/Mihani-Code/internal/lsp"
 	xhtml "golang.org/x/net/html"
 )
 
@@ -48,6 +49,8 @@ const (
 	ToolGlob        = "Mihani_Glob"
 	ToolImageReader = "Mihani_Image_Reader"
 	ToolSubagent    = "Mihani_Subagent"
+	ToolLSP         = "Mihani_LSP"
+	ToolRepoMap     = "Mihani_Repo_Map"
 )
 
 // legacyNames maps pre-v0.3.0 tool names (and any case variant of the new
@@ -71,6 +74,9 @@ var legacyNames = map[string]string{
 	"image_reader":        ToolImageReader,
 	"subagent":            ToolSubagent,
 	"task":                ToolSubagent,
+	"lsp":                 ToolLSP,
+	"repo_map":            ToolRepoMap,
+	"repomap":             ToolRepoMap,
 	"mihani_read_file":    ToolReadFile,
 	"mihani_list_dir":     ToolListDir,
 	"mihani_search_files": ToolSearchFiles,
@@ -87,6 +93,8 @@ var legacyNames = map[string]string{
 	"mihani_glob":         ToolGlob,
 	"mihani_image_reader": ToolImageReader,
 	"mihani_subagent":     ToolSubagent,
+	"mihani_lsp":          ToolLSP,
+	"mihani_repo_map":     ToolRepoMap,
 }
 
 // LegacyNames exposes the pre-rename tool names so call-format detectors can
@@ -156,6 +164,19 @@ var Registry = []Tool{
 	{Name: ToolWebFetch, Description: "Fetch a URL and return its content as text (HTML is stripped to readable text, capped at 40KB). Pass save_to (relative to workspace or absolute path) to download the raw bytes to a file instead — use that for images, e.g. save_to \"img/coffee.jpg\" from a direct image URL.", Schema: objectSchema(map[string]any{"url": stringProperty("URL to fetch (http/https)"), "save_to": map[string]any{"type": "string", "description": "Optional path to save the raw response to (relative to workspace or absolute)"}}, "url")},
 	{Name: ToolGlob, Description: "Find files by glob pattern, e.g. \"**/*.go\", \"src/**/*.ts\", \"*.png\". Returns matching relative paths (directories listed too, suffixed /).", Schema: objectSchema(map[string]any{"pattern": stringProperty("Glob pattern, e.g. **/*.go"), "path": stringProperty("Directory to search in (optional, default workspace root)")}, "pattern")},
 	{Name: ToolImageReader, Description: "Inspect an image file without opening it in a viewer: returns the format (png/jpeg/gif), pixel dimensions, and byte size. Use it to check screenshots and image assets before referencing or resizing them.", Schema: objectSchema(map[string]any{"path": stringProperty("Path to the image file (relative to workspace or absolute)")}, "path")},
+	{Name: ToolRepoMap, Description: "Build a compact AST/symbol map of the codebase (or a subdirectory) showing files ranked by cross-file importance with their types, classes, functions, and line numbers. Use this first on unfamiliar or large repositories to understand architecture with minimal tokens.", Schema: objectSchema(map[string]any{
+		"path":          stringProperty("Optional subdirectory to zoom into (default workspace root)"),
+		"query":         stringProperty("Optional keyword or symbol name to prioritize related files"),
+		"max_tokens":    map[string]any{"type": "integer", "description": "Approximate token budget (optional, default 2500, max 8000)"},
+		"include_tests": map[string]any{"type": "boolean", "description": "Include test files (optional, default false)"},
+	}, "")},
+	{Name: ToolLSP, Description: "Query a live Language Server (gopls, typescript-language-server, pyright, rust-analyzer, clangd, dart, etc.) for IDE-grade code intelligence: go-to-definition, find-references, hover type info, document/workspace symbols, or live type diagnostics.", Schema: objectSchema(map[string]any{
+		"action": map[string]any{"type": "string", "enum": []any{"definition", "references", "hover", "symbols", "workspace_symbols", "diagnostics", "status"}, "description": "LSP operation to perform"},
+		"path":   stringProperty("File path (required for definition, references, hover, symbols, diagnostics)"),
+		"line":   map[string]any{"type": "integer", "description": "1-based line number (for definition, references, hover)"},
+		"column": map[string]any{"type": "integer", "description": "1-based column number (for definition, references, hover; default 1)"},
+		"query":  stringProperty("Symbol query string (for workspace_symbols)"),
+	}, "action")},
 }
 
 func stringProperty(description string) map[string]any {
@@ -181,6 +202,7 @@ func Lookup(name string) Tool {
 type Runner struct {
 	Root     string
 	OnOutput func(string)
+	LSP      *lsp.Manager
 }
 
 func (r Runner) path(name string) (string, error) {
@@ -326,7 +348,7 @@ func (r Runner) Run(ctx context.Context, rawName string, in map[string]any) stri
 		if e = os.WriteFile(p, []byte(fmt.Sprint(in["content"])), 0644); e != nil {
 			return "ERROR: " + e.Error()
 		}
-		return "OK: wrote " + p + formatDiagnostics(CheckDiagnostics(ctx, p))
+		return "OK: wrote " + p + r.postEditDiagnostics(ctx, p)
 	case ToolEditFile:
 		p, e := r.path(fmt.Sprint(in["path"]))
 		if e != nil {
@@ -347,7 +369,7 @@ func (r Runner) Run(ctx context.Context, rawName string, in map[string]any) stri
 		}
 		res := writeEdit(p, updated, count)
 		if strings.HasPrefix(res, "OK:") {
-			res += formatDiagnostics(CheckDiagnostics(ctx, p))
+			res += r.postEditDiagnostics(ctx, p)
 		}
 		return res
 	case ToolMultiEdit:
@@ -372,7 +394,7 @@ func (r Runner) Run(ctx context.Context, rawName string, in map[string]any) stri
 		}
 		res := writeEdit(p, updated, len(edits))
 		if strings.HasPrefix(res, "OK:") {
-			res += formatDiagnostics(CheckDiagnostics(ctx, p))
+			res += r.postEditDiagnostics(ctx, p)
 		}
 		return res
 	case ToolDeleteFile:
@@ -429,6 +451,10 @@ func (r Runner) Run(ctx context.Context, rawName string, in map[string]any) stri
 		return runWebSearch(ctx, in)
 	case ToolWebFetch:
 		return runWebFetch(ctx, r, in)
+	case ToolRepoMap:
+		return runRepoMap(r, in)
+	case ToolLSP:
+		return runLSP(ctx, r, in)
 	default:
 		return "ERROR: unknown tool " + name
 	}
