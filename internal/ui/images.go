@@ -36,7 +36,9 @@ var quotedAtMentionRe = regexp.MustCompile(`@"([^"]+)"|@'([^']+)'|@([A-Za-z0-9_\
 // and Unix backslash-escaped spaces) and returns the resolved path if it points
 // to an existing supported image file.
 func parseImageFilePath(raw, root string) (string, bool) {
-	s := strings.TrimSpace(raw)
+	// Classic Windows console / ConPTY pastes can carry leading NUL or control
+	// bytes; strip them before checking the filesystem.
+	s := strings.TrimSpace(strings.TrimPrefix(stripControls(raw, false), "\ufeff"))
 	if s == "" || strings.ContainsAny(s, "\r\n") {
 		return "", false
 	}
@@ -52,6 +54,9 @@ func parseImageFilePath(raw, root string) (string, bool) {
 	if strings.HasPrefix(strings.ToLower(s), "file://") {
 		if u, err := url.Parse(s); err == nil {
 			p := u.Path
+			if unesc, uerr := url.PathUnescape(p); uerr == nil {
+				p = unesc
+			}
 			// Windows file:///C:/... produces a leading slash before drive letter.
 			if runtime.GOOS == "windows" && len(p) >= 3 && p[0] == '/' && p[2] == ':' {
 				p = p[1:]
@@ -121,20 +126,94 @@ func extractImageMentions(prompt, root string, existing []agent.ImageAttachment)
 
 // trailingImagePathRe matches an absolute or quoted local image file path at
 // the end of a prompt (e.g. dragged onto the terminal after some text).
-var trailingImagePathRe = regexp.MustCompile(`(?i)(?:^|\s)((?:&\s+)?(?:"[^"]+\.(?:png|jpe?g|webp|gif)"|'[^']+\.(?:png|jpe?g|webp|gif)'|file://[^\s]+\.(?:png|jpe?g|webp|gif)|[A-Za-z]:[\\/][^\s"']+\.(?:png|jpe?g|webp|gif)|/[^\s"']+\.(?:png|jpe?g|webp|gif)))\s*$`)
+var trailingImagePathRe = regexp.MustCompile(`(?i)(?:^|\s)((?:&\s+)?(?:"[^"]+\.(?:png|jpe?g|jfif|webp|gif)"|'[^']+\.(?:png|jpe?g|jfif|webp|gif)'|file://[^\s]+\.(?:png|jpe?g|jfif|webp|gif)|[A-Za-z]:[\\/][^\s"']+\.(?:png|jpe?g|jfif|webp|gif)|/[^\s"']+\.(?:png|jpe?g|jfif|webp|gif)))\s*$`)
+
+// inlineImagePathRe finds any quoted or absolute local image path embedded
+// anywhere inside a submitted prompt.
+var inlineImagePathRe = regexp.MustCompile(`(?i)(?:&\s+)?(?:"[^"]+\.(?:png|jpe?g|jfif|webp|gif)"|'[^']+\.(?:png|jpe?g|jfif|webp|gif)'|file://[^\s]+\.(?:png|jpe?g|jfif|webp|gif)|[A-Za-z]:[\\/][^\s"']+\.(?:png|jpe?g|jfif|webp|gif)|/[^\s"']+\.(?:png|jpe?g|jfif|webp|gif))`)
+
+// extractInlineImagePaths finds bare local image file paths embedded in prompt
+// (e.g. "fix this C:\Users\pc\Downloads\bug.jpg"), attaches them if they exist
+// on disk, and removes the raw path text from the prompt.
+func extractInlineImagePaths(prompt, root string, existing []agent.ImageAttachment) (string, []agent.ImageAttachment, []string) {
+	out := make([]agent.ImageAttachment, 0, len(existing))
+	seen := map[string]bool{}
+	for _, img := range existing {
+		out = append(out, img)
+		if img.Path != "" {
+			seen[filepath.Clean(img.Path)] = true
+		}
+	}
+	var warnings []string
+	cleaned := inlineImagePathRe.ReplaceAllStringFunc(prompt, func(match string) string {
+		imgPath, ok := parseImageFilePath(match, root)
+		if !ok {
+			return match
+		}
+		if len(out) >= agent.MaxImagesPerTurn {
+			warnings = append(warnings, fmt.Sprintf("max %d images per message — skipped %s", agent.MaxImagesPerTurn, filepath.Base(imgPath)))
+			return ""
+		}
+		clean := filepath.Clean(imgPath)
+		if seen[clean] {
+			return ""
+		}
+		att, err := agent.LoadImageFile(imgPath, root)
+		if err != nil {
+			warnings = append(warnings, err.Error())
+			return match
+		}
+		seen[clean] = true
+		out = append(out, att)
+		return ""
+	})
+	cleaned = strings.TrimSpace(cleaned)
+	return cleaned, out, warnings
+}
 
 // absorbComposerImagePath inspects the live composer text after any keystroke
 // or paste. On Windows Terminal, drag-and-drop delivers file paths as raw
-// KeyRunes (not bracketed paste), so inspecting the composer buffer catches
+// KeyRunes or chunked pastes, so inspecting the composer buffer catches
 // dropped image paths immediately — both on an empty composer and appended
 // after existing prompt text — and converts them into clean image attachments.
 func (m *Model) absorbComposerImagePath() bool {
 	if m.input == nil || m.showCommands() || m.showAtPicker() {
 		return false
 	}
-	val := m.input.Value()
+	val := stripControls(m.input.Value(), false)
 	if strings.TrimSpace(val) == "" {
 		return false
+	}
+	// Case 0: multi-line drop where every non-empty line is a valid image path.
+	if strings.Contains(val, "\n") {
+		lines := strings.Split(val, "\n")
+		var paths []string
+		allImages := true
+		for _, line := range lines {
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			if p, ok := parseImageFilePath(line, m.root); ok {
+				paths = append(paths, p)
+			} else {
+				allImages = false
+				break
+			}
+		}
+		if allImages && len(paths) > 0 {
+			m.input.Reset()
+			m.resizeComposer()
+			attached := false
+			for _, p := range paths {
+				if m.attachImagePath(p) {
+					attached = true
+				}
+			}
+			if attached {
+				m.lastImageAbsorbAt = time.Now()
+			}
+			return attached
+		}
 	}
 	// Case 1: entire composer is a dropped/pasted local image path.
 	if imgPath, ok := parseImageFilePath(val, m.root); ok {

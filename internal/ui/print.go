@@ -69,53 +69,60 @@ func RunPrint(cfg config.Config, prompt string, imagePaths ...string) error {
 			case <-ctx.Done():
 				return ctx.Err()
 			}
-			a.TrimHistory(before)
 		}
-		lastErr = a.SendWithImages(ctx, expanded, "build", images,
-			func(name string, input map[string]any) bool {
-				if cfg.MihaniMode || cfg.AutoConfirm {
-					return true
+		approveFn := func(name string, input map[string]any) bool {
+			if cfg.MihaniMode || cfg.AutoConfirm {
+				return true
+			}
+			canon := tools.Normalize(name)
+			if cfg.Permissions["shell"] == "allow" && canon == tools.ToolBash {
+				return true
+			}
+			if cfg.AllowsTool(canon, input) {
+				return true
+			}
+			return !tools.Lookup(name).Dangerous
+		}
+		emitFn := func(ev agent.Event) {
+			switch ev.Kind {
+			case "text":
+				fmt.Print(ev.Text)
+			case "tool_start":
+				detail := summarizeInput(ev.Tool, ev.Input)
+				if detail != "" {
+					fmt.Fprintf(os.Stderr, "· %s %s\n", ev.Tool, detail)
+				} else {
+					fmt.Fprintf(os.Stderr, "· %s\n", ev.Tool)
 				}
-				canon := tools.Normalize(name)
-				if cfg.Permissions["shell"] == "allow" && canon == tools.ToolBash {
-					return true
+			case "tool_done":
+				if strings.HasPrefix(ev.ToolResult, "ERROR") {
+					fmt.Fprintf(os.Stderr, "✗ %s\n", firstLine(ev.ToolResult))
 				}
-				if cfg.AllowsTool(canon, input) {
-					return true
+			case "usage":
+				if ev.CostUSD > 0 {
+					usage.Add(usage.Entry{
+						Time:     time.Now(),
+						Provider: cfg.CurrentProvider,
+						Model:    cfg.CurrentModel,
+						Input:    ev.InputTok,
+						Output:   ev.OutputTok,
+						CostUSD:  ev.CostUSD,
+						KeyKind:  keyKindOf(cfg, kind),
+					})
+					fmt.Fprintf(os.Stderr, "$ %.4f this request · %.2f today\n",
+						ev.CostUSD, usage.WindowSumFor(cfg.CurrentProvider, usage.Embedded))
 				}
-				return !tools.Lookup(name).Dangerous
-			},
-			func(ev agent.Event) {
-				switch ev.Kind {
-				case "text":
-					fmt.Print(ev.Text)
-				case "tool_start":
-					detail := summarizeInput(ev.Tool, ev.Input)
-					if detail != "" {
-						fmt.Fprintf(os.Stderr, "· %s %s\n", ev.Tool, detail)
-					} else {
-						fmt.Fprintf(os.Stderr, "· %s\n", ev.Tool)
-					}
-				case "tool_done":
-					if strings.HasPrefix(ev.ToolResult, "ERROR") {
-						fmt.Fprintf(os.Stderr, "✗ %s\n", firstLine(ev.ToolResult))
-					}
-				case "usage":
-					if ev.CostUSD > 0 {
-						usage.Add(usage.Entry{
-							Time:     time.Now(),
-							Provider: cfg.CurrentProvider,
-							Model:    cfg.CurrentModel,
-							Input:    ev.InputTok,
-							Output:   ev.OutputTok,
-							CostUSD:  ev.CostUSD,
-							KeyKind:  keyKindOf(cfg, kind),
-						})
-						fmt.Fprintf(os.Stderr, "$ %.4f this request · %.2f today\n",
-							ev.CostUSD, usage.WindowSumFor(cfg.CurrentProvider, usage.Embedded))
-					}
-				}
-			})
+			}
+		}
+		if attempt > 1 && a.HasTurnProgress(before) {
+			a.SanitizeForResume()
+			lastErr = a.ResumeTurn(ctx, "build", approveFn, emitFn)
+		} else {
+			if attempt > 1 {
+				a.TrimHistory(before)
+			}
+			lastErr = a.SendWithImages(ctx, expanded, "build", images, approveFn, emitFn)
+		}
 		if lastErr == nil {
 			break
 		}

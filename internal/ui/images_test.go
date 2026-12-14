@@ -176,3 +176,50 @@ func TestWindowsTerminalRawKeyRuneDragDropAutoAbsorbs(t *testing.T) {
 		t.Fatalf("prompt prefix damaged after drag-drop: %q", got)
 	}
 }
+
+func TestChunkedPasteControlCharsInlinePathAndF2Clipboard(t *testing.T) {
+	root := t.TempDir()
+	imgPath := filepath.Join(root, "logo_2K.jpg")
+	if err := os.WriteFile(imgPath, testPNGBytes, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	m := newTestModel(110, 34)
+	m.root = root
+
+	// 1. Chunked bracketed paste split into two Paste KeyMsgs + leading NUL.
+	half := len(imgPath) / 2
+	chunk1 := "\x00" + imgPath[:half]
+	chunk2 := imgPath[half:]
+	m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(chunk1), Paste: true})
+	m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(chunk2), Paste: true})
+	if len(m.pendingImages) != 1 || m.pendingImages[0].Name != "logo_2K.jpg" {
+		t.Fatalf("chunked paste did not absorb image: %+v (composer=%q)", m.pendingImages, m.input.Value())
+	}
+	if m.input.Value() != "" {
+		t.Fatalf("composer should be empty after chunked image drop, got %q", m.input.Value())
+	}
+
+	// 2. Inline image path extraction on submit strips path and attaches image.
+	cleaned, imgs, warns := extractInlineImagePaths("describe "+imgPath+" please", root, nil)
+	if len(warns) != 0 || len(imgs) != 1 || cleaned != "describe  please" {
+		t.Fatalf("extractInlineImagePaths = (%q, %d imgs, warns=%v)", cleaned, len(imgs), warns)
+	}
+
+	// 3. F2 and Persian Alt+ر both trigger clipboard image paste.
+	oldClip := readClipboardImageFn
+	readClipboardImageFn = func() ([]byte, string, error) {
+		return testPNGBytes, "", nil
+	}
+	t.Cleanup(func() { readClipboardImageFn = oldClip })
+
+	m.pendingImages = nil
+	m.handleKey(tea.KeyMsg{Type: tea.KeyF2})
+	if len(m.pendingImages) != 1 {
+		t.Fatalf("F2 did not attach clipboard image: %+v", m.pendingImages)
+	}
+	m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'ر'}, Alt: true})
+	if len(m.pendingImages) != 2 {
+		t.Fatalf("Alt+ر (Persian V) did not attach clipboard image: %+v", m.pendingImages)
+	}
+}

@@ -98,6 +98,40 @@ func (a *Agent) iterations() int {
 	return 40
 }
 
+// HasTurnProgress reports whether the current turn (starting after history
+// index before) has already completed at least one assistant or tool step.
+// Reconnect uses this so a mid-turn drop resumes from the completed tool
+// results instead of wiping the entire turn and restarting from scratch.
+func (a *Agent) HasTurnProgress(before int) bool {
+	if before < 0 {
+		before = 0
+	}
+	for i := before; i < len(a.history); i++ {
+		role := fmt.Sprint(a.history[i]["role"])
+		if role == "assistant" || role == "tool" {
+			return true
+		}
+	}
+	return false
+}
+
+// SanitizeForResume prepares stored history to resume an interrupted turn
+// without losing completed steps: orphaned tool calls/results are cleaned up,
+// and if history ends on an assistant message a brief continuation cue is added
+// so strict providers accept the resumed request.
+func (a *Agent) SanitizeForResume() {
+	a.sanitizeHistory()
+	if p, ok := a.Cfg.Providers[a.Cfg.CurrentProvider]; ok && p.Type == "anthropic" {
+		a.sanitizeAnthropicHistory()
+	}
+	if len(a.history) > 0 && fmt.Sprint(a.history[len(a.history)-1]["role"]) == "assistant" {
+		a.history = append(a.history, map[string]any{
+			"role":    "user",
+			"content": "The connection dropped mid-turn. Continue from where you left off without repeating completed work.",
+		})
+	}
+}
+
 // Send runs one full agent turn. mode is one of build, plan, research, ask.
 func (a *Agent) Send(ctx context.Context, prompt, mode string, approve func(string, map[string]any) bool, emit func(Event)) error {
 	return a.SendWithImages(ctx, prompt, mode, nil, approve, emit)
@@ -105,7 +139,17 @@ func (a *Agent) Send(ctx context.Context, prompt, mode string, approve func(stri
 
 // SendWithImages runs one full agent turn, optionally attaching one or more
 // validated images to the user's message.
-func (a *Agent) SendWithImages(ctx context.Context, prompt, mode string, images []ImageAttachment, approve func(string, map[string]any) bool, emit func(Event)) (err error) {
+func (a *Agent) SendWithImages(ctx context.Context, prompt, mode string, images []ImageAttachment, approve func(string, map[string]any) bool, emit func(Event)) error {
+	return a.runTurn(ctx, prompt, mode, images, false, approve, emit)
+}
+
+// ResumeTurn continues an interrupted turn from the existing history without
+// re-appending the user's prompt or discarding completed tool calls.
+func (a *Agent) ResumeTurn(ctx context.Context, mode string, approve func(string, map[string]any) bool, emit func(Event)) error {
+	return a.runTurn(ctx, "", mode, nil, true, approve, emit)
+}
+
+func (a *Agent) runTurn(ctx context.Context, prompt, mode string, images []ImageAttachment, resume bool, approve func(string, map[string]any) bool, emit func(Event)) (err error) {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -129,22 +173,24 @@ func (a *Agent) SendWithImages(ctx context.Context, prompt, mode string, images 
 	}
 	p := a.Cfg.Providers[a.Cfg.CurrentProvider]
 	if !p.UseNativeTools() {
-		return a.sendPromptBased(ctx, p, prompt, mode, images, approve, emit)
+		return a.sendPromptBased(ctx, p, prompt, mode, images, resume, approve, emit)
 	}
 	if p.Type == "anthropic" {
-		return a.sendAnthropic(ctx, p, prompt, mode, images, approve, emit)
+		return a.sendAnthropic(ctx, p, prompt, mode, images, resume, approve, emit)
 	}
-	return a.sendOpenAI(ctx, p, prompt, mode, images, approve, emit)
+	return a.sendOpenAI(ctx, p, prompt, mode, images, resume, approve, emit)
 }
 
-func (a *Agent) sendOpenAI(ctx context.Context, p config.Provider, prompt, mode string, images []ImageAttachment, approve func(string, map[string]any) bool, emit func(Event)) error {
+func (a *Agent) sendOpenAI(ctx context.Context, p config.Provider, prompt, mode string, images []ImageAttachment, resume bool, approve func(string, map[string]any) bool, emit func(Event)) error {
 	system := map[string]any{"role": "system", "content": SystemPrompt(mode, a.Root)}
 	if len(a.history) == 0 || a.history[0]["role"] != "system" {
 		a.history = append([]map[string]any{system}, a.history...)
 	} else {
 		a.history[0] = system
 	}
-	a.history = append(a.history, BuildUserMessage(prompt, images, "openai"))
+	if !resume {
+		a.history = append(a.history, BuildUserMessage(prompt, images, "openai"))
+	}
 	for iteration := 1; iteration <= a.iterations(); iteration++ {
 		emit(Event{Kind: "activity", Text: "thinking", Iteration: iteration})
 		a.compactHistory()
@@ -692,11 +738,13 @@ func jsonSuffix(s string) (string, bool) {
 
 type toolCallState struct{ ID, Name, Arguments string }
 
-func (a *Agent) sendAnthropic(ctx context.Context, p config.Provider, prompt, mode string, images []ImageAttachment, approve func(string, map[string]any) bool, emit func(Event)) error {
+func (a *Agent) sendAnthropic(ctx context.Context, p config.Provider, prompt, mode string, images []ImageAttachment, resume bool, approve func(string, map[string]any) bool, emit func(Event)) error {
 	if len(a.history) == 0 {
 		a.history = []map[string]any{}
 	}
-	a.history = append(a.history, BuildUserMessage(prompt, images, "anthropic"))
+	if !resume {
+		a.history = append(a.history, BuildUserMessage(prompt, images, "anthropic"))
+	}
 	for iteration := 1; iteration <= a.iterations(); iteration++ {
 		emit(Event{Kind: "activity", Text: "thinking", Iteration: iteration})
 		a.compactHistory()
@@ -1060,17 +1108,22 @@ func (a *Agent) askUser(ctx context.Context, input map[string]any, emit func(Eve
 // grows past its budget so long sessions do not overflow provider context.
 func (a *Agent) compactHistory() { a.compactHistoryAt(a.compactBudget()) }
 
-// compactBudget is how many bytes of stored history are allowed before the
-// oldest tool outputs are trimmed. It is capped to the configured context window
-// so a small model is not overrun — an oversized request fails, and the user
-// watches the app reconnect ten times over — while the default 200k window keeps
-// the shipped 240k-char ceiling.
+// compactBudget is how many characters of stored history are allowed before
+// the oldest tool outputs are trimmed. It scales with the user's configured
+// context window (so 500K–4M windows are never prematurely wiped at 60K tokens)
+// while keeping the historical ceiling for the default 200K window and tighter
+// limits for small windows.
 func (a *Agent) compactBudget() int {
-	const ceiling = 240_000
-	if room := a.contextWindow() * 3; room < ceiling {
-		return room
+	win := a.contextWindow()
+	room := win * 3 // ~75% of context window (at ~4 chars/token)
+	if win <= 200_000 {
+		const defaultCeiling = 280_000
+		if room < defaultCeiling {
+			return room
+		}
+		return defaultCeiling
 	}
-	return ceiling
+	return room
 }
 
 // CompactNow force-trims stored tool output regardless of the normal budget
@@ -1090,7 +1143,9 @@ func (a *Agent) CompactNow() string {
 }
 
 // compactHistoryAt trims the oldest stored tool outputs once the raw history
-// grows past budget; budget 0 forces the trim.
+// grows past budget; budget 0 forces the trim. During automatic compaction
+// (budget > 0), the most recent exchanges are protected first so the agent
+// keeps full recall of the files it is actively working on.
 func (a *Agent) compactHistoryAt(budget int) {
 	total := 0
 	for _, m := range a.history {
@@ -1099,29 +1154,46 @@ func (a *Agent) compactHistoryAt(budget int) {
 	if total <= budget {
 		return
 	}
-	target := budget / 2
-	for i := 0; i < len(a.history) && total > target; i++ {
-		m := a.history[i]
-		role, _ := m["role"].(string)
-		if role == "tool" {
-			if c, ok := m["content"].(string); ok && len(c) > 400 {
-				total -= len(c) - 400
-				m["content"] = clip(c, 400) + "\n[older tool output truncated to save context]"
-			}
-			continue
-		}
-		if role == "user" {
-			for _, r := range toolResults(m["content"]) {
-				if fmt.Sprint(r["type"]) != "tool_result" {
-					continue
+	target := budget * 3 / 4
+	keepChars := 600
+	if budget == 0 {
+		target = 0
+		keepChars = 400
+	}
+	trimRange := func(start, end, stopAt int) {
+		for i := start; i < end && total > stopAt; i++ {
+			m := a.history[i]
+			role, _ := m["role"].(string)
+			if role == "tool" {
+				if c, ok := m["content"].(string); ok && len(c) > keepChars {
+					total -= len(c) - keepChars
+					m["content"] = clip(c, keepChars) + "\n[older tool output truncated to save context]"
 				}
-				if c, ok := r["content"].(string); ok && len(c) > 400 {
-					total -= len(c) - 400
-					r["content"] = clip(c, 400) + "\n[older tool output truncated to save context]"
+				continue
+			}
+			if role == "user" {
+				for _, r := range toolResults(m["content"]) {
+					if fmt.Sprint(r["type"]) != "tool_result" {
+						continue
+					}
+					if c, ok := r["content"].(string); ok && len(c) > keepChars {
+						total -= len(c) - keepChars
+						r["content"] = clip(c, keepChars) + "\n[older tool output truncated to save context]"
+					}
 				}
 			}
 		}
 	}
+	const protectTail = 4
+	if budget > 0 && len(a.history) > protectTail {
+		trimRange(0, len(a.history)-protectTail, target)
+		// Only trim the most recent messages if total STILL exceeds the hard budget.
+		if total > budget {
+			trimRange(len(a.history)-protectTail, len(a.history), budget)
+		}
+		return
+	}
+	trimRange(0, len(a.history), target)
 }
 
 // toolResults normalizes Anthropic user content (either []map[string]any built

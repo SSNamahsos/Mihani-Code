@@ -65,6 +65,34 @@ var apiBaseURL = func() string {
 	return config.APIBaseURL
 }
 
+// activeAISiteURL / activeSiteURL / activeAPIURL resolve the active Mihani
+// endpoints for the user's chosen region (Iran vs Global), while still
+// honoring test overrides of the package-level vars.
+func (m *Model) activeAISiteURL() string {
+	if v := aiSiteBaseURL(); v != config.AISiteBaseURL {
+		return v
+	}
+	return m.cfg.MihaniAISiteBaseURL()
+}
+
+func (m *Model) activeSiteURL() string {
+	if v := siteBaseURL(); v != config.SiteBaseURL {
+		return v
+	}
+	return m.cfg.MihaniSiteBaseURL()
+}
+
+func (m *Model) activeAPIURL() string {
+	if v := apiBaseURL(); v != config.APIBaseURL {
+		return v
+	}
+	return m.cfg.MihaniAPIBaseURL()
+}
+
+func (m *Model) activeKeysPage() string {
+	return m.activeSiteURL() + "/ai.html"
+}
+
 func (m *Model) openLogin() tea.Cmd {
 	m.closeOverlay()
 	m.stopBrowserAuth()
@@ -85,16 +113,17 @@ func (m *Model) openLogin() tea.Cmd {
 	m.loginInput.SetWidth(minInt(58, maxInt(20, m.width-20)))
 	m.loginInput.Focus()
 
-	srv, err := mihaniapi.StartBrowserAuth(aiSiteBaseURL())
+	aiSite := m.activeAISiteURL()
+	srv, err := mihaniapi.StartBrowserAuth(aiSite)
 	if err != nil {
-		m.loginBrowserNote = "Open " + aiSiteBaseURL() + " in your browser and paste your key/session below."
+		m.loginBrowserNote = "Open " + aiSite + " in your browser and paste your key/session below."
 		return nil
 	}
 	m.browserAuth = srv
 	if err := openBrowserFn(srv.AuthURL); err != nil {
-		m.loginBrowserNote = "Could not auto-open browser — open " + aiSiteBaseURL() + " manually."
+		m.loginBrowserNote = "Could not auto-open browser — open " + aiSite + " manually."
 	} else {
-		m.loginBrowserNote = "Browser opened on " + aiSiteBaseURL() + " — waiting for sign-in…"
+		m.loginBrowserNote = "Browser opened on " + aiSite + " — waiting for sign-in…"
 	}
 	return tea.Batch(m.waitBrowserCallbackCmd(srv), tick())
 }
@@ -170,15 +199,16 @@ func (m *Model) updateBrowserLoginKey(key tea.KeyMsg) tea.Cmd {
 		raw := sanitizeField(m.loginInput.Value())
 		if raw == "" {
 			// Re-open the browser sign-in page if Enter pressed on empty field.
-			target := aiSiteBaseURL()
+			aiSite := m.activeAISiteURL()
+			target := aiSite
 			if m.browserAuth != nil {
 				target = m.browserAuth.AuthURL
 			}
 			if err := openBrowserFn(target); err != nil {
-				m.loginError = "could not open browser — visit " + aiSiteBaseURL() + " and paste your key or session"
+				m.loginError = "could not open browser — visit " + aiSite + " and paste your key or session"
 			} else {
 				m.loginError = ""
-				m.loginBrowserNote = "Opened " + aiSiteBaseURL() + " in your browser — waiting for sign-in…"
+				m.loginBrowserNote = "Opened " + aiSite + " in your browser — waiting for sign-in…"
 			}
 			return nil
 		}
@@ -187,7 +217,8 @@ func (m *Model) updateBrowserLoginKey(key tea.KeyMsg) tea.Cmd {
 	if empty {
 		switch key.String() {
 		case "o", "O":
-			target := aiSiteBaseURL()
+			aiSite := m.activeAISiteURL()
+			target := aiSite
 			if m.browserAuth != nil {
 				target = m.browserAuth.AuthURL
 			}
@@ -195,15 +226,16 @@ func (m *Model) updateBrowserLoginKey(key tea.KeyMsg) tea.Cmd {
 				m.loginError = "could not open browser: " + err.Error()
 			} else {
 				m.loginError = ""
-				m.loginBrowserNote = "Opened " + aiSiteBaseURL() + " in your browser…"
+				m.loginBrowserNote = "Opened " + aiSite + " in your browser…"
 			}
 			return nil
 		case "k", "K":
-			if err := openBrowserFn(mihaniapi.KeysPage); err != nil {
+			keysPage := m.activeKeysPage()
+			if err := openBrowserFn(keysPage); err != nil {
 				m.loginError = "could not open browser: " + err.Error()
 			} else {
 				m.loginError = ""
-				m.loginBrowserNote = "Opened " + mihaniapi.KeysPage + " — copy your API key (mc-...) and paste it below."
+				m.loginBrowserNote = "Opened " + keysPage + " — copy your API key (mc-...) and paste it below."
 			}
 			return nil
 		case "e", "E":
@@ -315,9 +347,9 @@ func (m *Model) startTokenLogin(raw string) tea.Cmd {
 }
 
 func (m *Model) completePayloadCmd(payload mihaniapi.BrowserCallbackPayload) tea.Cmd {
-	aiSite := aiSiteBaseURL()
-	mainSite := siteBaseURL()
-	apiURL := apiBaseURL()
+	aiSite := m.activeAISiteURL()
+	mainSite := m.activeSiteURL()
+	apiURL := m.activeAPIURL()
 	return safeCmd(func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
@@ -418,9 +450,9 @@ func (m *Model) startLogin() tea.Cmd {
 	m.loggingIn = true
 	m.loginInput.Blur()
 
-	mainSite := siteBaseURL()
-	aiSite := aiSiteBaseURL()
-	apiURL := apiBaseURL()
+	mainSite := m.activeSiteURL()
+	aiSite := m.activeAISiteURL()
+	apiURL := m.activeAPIURL()
 	return safeCmd(func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
@@ -547,15 +579,17 @@ func (m *Model) loginView() string {
 func (m *Model) browserLoginView() string {
 	boxWidth := minInt(74, maxInt(52, m.width-8))
 
+	aiSite := m.activeAISiteURL()
+	keysPage := m.activeKeysPage()
 	title := lipgloss.NewStyle().Bold(true).Foreground(colAccent).Render("Sign in to Mihani (Browser)")
 	intro := lipgloss.NewStyle().Foreground(colDim).Render(
 		"Sign in with your Mihani account in the browser on:\n" +
-			config.AISiteBaseURL + "\n" +
+			aiSite + "\n" +
 			"Plus, Pro, and Ultra plans include API access & live usage.")
 
 	note := m.loginBrowserNote
 	if note == "" {
-		note = "Waiting for sign-in on " + config.AISiteBaseURL + "…"
+		note = "Waiting for sign-in on " + aiSite + "…"
 	}
 	waiting := lipgloss.NewStyle().Foreground(colAmber).Render(m.spinnerGlyph() + " " + note)
 	if m.loggingIn {
@@ -571,7 +605,7 @@ func (m *Model) browserLoginView() string {
 		Render(m.loginInput.View())
 
 	tip := lipgloss.NewStyle().Foreground(colFaint).Render(
-		"Paste an API key (mc-...) from " + mihaniapi.KeysPage + "\nor your browser mc_session token to show live plan & weekly usage.")
+		"Paste an API key (mc-...) from " + keysPage + "\nor your browser mc_session token to show live plan & weekly usage.")
 
 	parts := []string{title, intro, "", waiting, "", fieldLabel, inputBox, tip}
 	if m.loginError != "" {
@@ -684,8 +718,8 @@ func (m *Model) refreshUsageCmd() tea.Cmd {
 	if p, ok := m.cfg.Providers[config.BuiltinPrimary]; ok {
 		storedKey = strings.TrimSpace(p.PersonalKey)
 	}
-	aiSite := aiSiteBaseURL()
-	mainSite := siteBaseURL()
+	aiSite := m.activeAISiteURL()
+	mainSite := m.activeSiteURL()
 	return safeCmd(func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
@@ -763,15 +797,18 @@ func (m *Model) refreshUsage() {
 func (m *Model) usageReport() string {
 	var b strings.Builder
 	a := m.cfg.BuiltinAccount()
+	aiSite := m.activeAISiteURL()
+	apiURL := m.activeAPIURL()
+	keysPage := m.activeKeysPage()
 	if !m.cfg.SignedIn() {
-		b.WriteString("Not signed in to Mihani.\nRun /login to sign in via browser on " + config.AISiteBaseURL + " (Plus or higher includes API access).")
+		b.WriteString("Not signed in to Mihani.\nRun /login to sign in via browser on " + aiSite + " (Plus or higher includes API access).")
 		return b.String()
 	}
 	if a == nil {
 		b.WriteString("Mihani API key: active (no browser session attached)\n")
-		b.WriteString("Weekly usage & subscription: run /login and sign in via browser on " + config.AISiteBaseURL + " to display live plan & weekly quota.\n")
-		fmt.Fprintf(&b, "API endpoint: %s\n", config.APIBaseURL)
-		b.WriteString("Manage account & billing at " + mihaniapi.LoginPage)
+		b.WriteString("Weekly usage & subscription: run /login and sign in via browser on " + aiSite + " to display live plan & weekly quota.\n")
+		fmt.Fprintf(&b, "API endpoint: %s\n", apiURL)
+		b.WriteString("Manage account & billing at " + aiSite)
 		return b.String()
 	}
 	planText := "unknown plan"
@@ -787,14 +824,14 @@ func (m *Model) usageReport() string {
 		}
 		b.WriteString(usageBar(pct) + "\n")
 	} else if a.Session == "" {
-		b.WriteString("Weekly usage: API key active — attach a browser session via /login on " + config.AISiteBaseURL + " to show live quota.\n")
+		b.WriteString("Weekly usage: API key active — attach a browser session via /login on " + aiSite + " to show live quota.\n")
 	} else if m.quotaKnown {
 		b.WriteString("Weekly usage: this plan does not publish a token cap.\n")
 	} else {
-		b.WriteString("Weekly usage: refreshing from " + config.AISiteBaseURL + "…\n")
+		b.WriteString("Weekly usage: refreshing from " + aiSite + "…\n")
 	}
-	fmt.Fprintf(&b, "API endpoint: %s\n", config.APIBaseURL)
-	b.WriteString("Manage account & billing at " + mihaniapi.LoginPage + " · API keys at " + mihaniapi.KeysPage)
+	fmt.Fprintf(&b, "API endpoint: %s\n", apiURL)
+	b.WriteString("Manage account & billing at " + aiSite + " · API keys at " + keysPage)
 	return b.String()
 }
 
