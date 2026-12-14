@@ -2226,7 +2226,11 @@ func (m *Model) runTurnWithImages(ctx context.Context, prompt, modeName string, 
 			// instead of continuing e.g. from 8/10. N = how many attempts in a
 			// row the provider has failed since it last produced output.
 			m.reconnectFailures++
-			m.activity = fmt.Sprintf("reconnecting %d/%d · retry in %ds", m.reconnectFailures, maxTurnAttempts, int(delay.Seconds()))
+			reason := ""
+			if lastErr != nil {
+				reason = " · " + truncateText(firstLine(agent.DescribeError(lastErr)), 54)
+			}
+			m.activity = fmt.Sprintf("reconnecting %d/%d · retry in %ds%s", m.reconnectFailures, maxTurnAttempts, int(delay.Seconds()), reason)
 			m.status = m.activity
 			m.refreshView()
 			select {

@@ -44,6 +44,75 @@ func TestOpenAISSEInlineErrorFailsFast(t *testing.T) {
 	}
 }
 
+func TestUserAgentJSONFallbackAndContentFilterFailFast(t *testing.T) {
+	// 1. Custom User-Agent (never Go-http-client/1.1) + non-stream JSON fallback.
+	var gotUA string
+	var hadStreamOpts bool
+	srvJSON := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotUA = r.Header.Get("User-Agent")
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		_, hadStreamOpts = body["stream_options"]
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"Hello from JSON fallback"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":5}}`))
+	}))
+	defer srvJSON.Close()
+
+	a := &Agent{
+		Root: t.TempDir(),
+		Cfg: config.Config{
+			CurrentProvider: "test",
+			CurrentModel:    "m1",
+			MaxTokens:       1024,
+			Providers: map[string]config.Provider{
+				"test": {Type: "openai", BaseURL: srvJSON.URL, Models: []string{"m1"}},
+			},
+		},
+	}
+	a.ForceFreshConnection() // should also omit stream_options on retry
+	var reply strings.Builder
+	err := a.Send(context.Background(), "say hi", "ask", nil, func(ev Event) {
+		if ev.Kind == "text" {
+			reply.WriteString(ev.Text)
+		}
+	})
+	if err != nil {
+		t.Fatalf("JSON fallback failed: %v", err)
+	}
+	if !strings.HasPrefix(gotUA, "Mihani-Code/") {
+		t.Fatalf("User-Agent = %q, want Mihani-Code/...", gotUA)
+	}
+	if hadStreamOpts {
+		t.Fatal("ForceFreshConnection should omit stream_options on retry")
+	}
+	if reply.String() != "Hello from JSON fallback" {
+		t.Fatalf("reply = %q", reply.String())
+	}
+
+	// 2. Inline SSE content_filter_error fails fast (not retriable 502).
+	srvFilter := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(`data: {"error":{"message":"blocked by content filter","type":"content_filter_error","code":"content_filter"}}` + "\n\n"))
+	}))
+	defer srvFilter.Close()
+
+	b := &Agent{
+		Root: t.TempDir(),
+		Cfg: config.Config{
+			CurrentProvider: "test",
+			CurrentModel:    "m1",
+			MaxTokens:       1024,
+			Providers: map[string]config.Provider{
+				"test": {Type: "openai", BaseURL: srvFilter.URL, Models: []string{"m1"}},
+			},
+		},
+	}
+	err = b.Send(context.Background(), "say hi", "ask", nil, func(Event) {})
+	if err == nil || Retriable(err) {
+		t.Fatalf("content_filter_error should fail fast (non-retriable), got err=%v retriable=%v", err, Retriable(err))
+	}
+}
+
 func TestSubagentCustomProfileRetryAndModelOverride(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
