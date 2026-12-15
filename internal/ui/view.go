@@ -387,6 +387,9 @@ func (m *Model) statusRow() string {
 	}
 	right := fmt.Sprintf("%s · %s · %sk tokens (%.0f%%) · %s",
 		loc, ctxBar, formatK(m.tokens), pct, m.status)
+	if perf := m.perfLabel(); perf != "" {
+		right = perf + " · " + right
+	}
 	spendPart := m.spendLabel()
 	if spendPart != "" {
 		right = spendPart + " · " + right

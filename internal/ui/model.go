@@ -123,6 +123,7 @@ var commands = []commandItem{
 	{name: "/sidebar", description: "Toggle the session sidebar (ctrl+b)"},
 	{name: "/expand", description: "Expand or collapse tool output cards (ctrl+o)"},
 	{name: "/status", description: "Show workspace and session status"},
+	{name: "/stats", description: "Show live TPS, cache hit %, TTFT, and context token breakdown"},
 	{name: "/session", description: "Show the current session ID"},
 	{name: "/mcp", description: "Show configured MCP servers"},
 	{name: "/lsp", description: "Show detected language servers and live LSP status"},
@@ -167,10 +168,12 @@ type Model struct {
 	busy   bool
 	queued string
 
-	status   string
-	activity string
-	spinner  int
-	tokens   int
+	status       string
+	activity     string
+	spinner      int
+	tokens       int
+	sessionStats agent.SessionStats
+	turnBlockIdx int // len(m.blocks) right after current user block (for clean retry reset)
 
 	width, height int
 
@@ -1021,6 +1024,13 @@ func (m *Model) handleKey(x tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 	if x.Type == tea.KeySpace && m.input.Value() == "" &&
 		!m.lastImageAbsorbAt.IsZero() && time.Since(m.lastImageAbsorbAt) < 250*time.Millisecond {
 		return m, nil, true
+	}
+
+	// If the composer only contains stray spaces/tabs and the user types '/',
+	// clear the invisible whitespace first so the slash command palette opens
+	// immediately instead of requiring Backspace holds.
+	if key == "/" && m.input.Value() != "" && strings.TrimSpace(m.input.Value()) == "" {
+		m.input.Reset()
 	}
 
 	switch {
@@ -2100,6 +2110,7 @@ func (m *Model) startTurn(prompt string) tea.Cmd {
 	m.recordPrompt(prompt)
 	m.closeActiveAssistant()
 	m.blocks = append(m.blocks, &block{kind: blockUser, content: prompt, attachments: attLabels})
+	m.turnBlockIdx = len(m.blocks)
 	m.stickBottom = true
 	m.busy = true
 	m.approveAll = false
@@ -2250,8 +2261,10 @@ func (m *Model) runTurnWithImages(ctx context.Context, prompt, modeName string, 
 		} else {
 			if attempt > 1 {
 				// Failed on the initial request before any progress landed:
-				// drop only the unanswered user prompt so it is not sent twice.
+				// drop only the unanswered user prompt so it is not sent twice,
+				// and clear the aborted partial thinking/reply blocks from the UI.
 				a.TrimHistory(before)
+				emit(agent.Event{Kind: "reset_attempt"})
 			}
 			lastErr = a.SendWithImages(ctx, prompt, modeName, images, approve, emit)
 		}
@@ -2483,9 +2496,31 @@ func (m *Model) handle(e agent.Event) {
 			m.refreshView()
 		}
 
+	case "reset_attempt":
+		// Drop aborted partial thinking/assistant blocks from a failed attempt 1
+		// before retry so the transcript never stacks duplicate failed starts.
+		m.closeActiveAssistant()
+		m.closeActiveThinking()
+		if m.turnBlockIdx > 0 && m.turnBlockIdx < len(m.blocks) {
+			onlyPartial := true
+			for _, b := range m.blocks[m.turnBlockIdx:] {
+				if b.kind != blockThinking && b.kind != blockAssistant {
+					onlyPartial = false
+					break
+				}
+			}
+			if onlyPartial {
+				m.blocks = m.blocks[:m.turnBlockIdx]
+				m.refreshView()
+			}
+		}
+
 	case "usage":
 		if e.Tokens > 0 {
 			m.tokens = e.Tokens
+		}
+		if e.Stats != nil {
+			m.sessionStats = *e.Stats
 		}
 		if e.CostUSD > 0 {
 			usage.Add(usage.Entry{
@@ -2722,7 +2757,7 @@ func (m *Model) saveSession() {
 }
 
 func (m *Model) showCommands() bool {
-	value := m.input.Value()
+	value := strings.TrimLeft(m.input.Value(), " \t")
 	return strings.HasPrefix(value, "/") && !strings.ContainsAny(value, " \n")
 }
 
@@ -2736,7 +2771,7 @@ func (m *Model) toolBlockIndex(callID string) int {
 }
 
 func (m *Model) filteredCommands() []commandItem {
-	query := strings.ToLower(m.input.Value())
+	query := strings.ToLower(strings.TrimLeft(m.input.Value(), " \t"))
 	items := make([]commandItem, 0, len(commands))
 	seen := map[string]bool{}
 	for _, item := range commands {

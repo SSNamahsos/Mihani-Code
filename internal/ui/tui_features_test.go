@@ -378,4 +378,31 @@ func TestSlashLSPAndMapCommands(t *testing.T) {
 			t.Fatalf("/agents missing %q:\n%s", want, last)
 		}
 	}
+
+	// Test /stats dashboard + composer invisible control-char sanitization + / reset.
+	m.sessionStats = agent.SessionStats{
+		Turns:          2,
+		Steps:          5,
+		TotalInputTok:  100000,
+		CachedInputTok: 92000,
+		TotalOutputTok: 400,
+		CacheReported:  true,
+		LastTPS:        34.5,
+	}
+	m.command("/stats")
+	statsOut := m.blocks[len(m.blocks)-1].content
+	for _, want := range []string{"2 turns · 5 steps", "Cache hit", "92%", "System prompt", "Tool definitions", "Messages"} {
+		if !strings.Contains(statsOut, want) {
+			t.Fatalf("/stats missing %q:\n%s", want, statsOut)
+		}
+	}
+
+	// Invisible NUL/control bytes must never enter composer or block '/'.
+	m.input.Reset()
+	m.input.InsertString("\x00\x00\u200b\ufeff   ")
+	m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	m.input.InsertString("/")
+	if !m.showCommands() || m.input.Value() != "/" {
+		t.Fatalf("slash command blocked by invisible chars: showCommands=%v value=%q", m.showCommands(), m.input.Value())
+	}
 }

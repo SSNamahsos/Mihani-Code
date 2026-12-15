@@ -2,6 +2,16 @@
 
 All notable changes to Mihani Code are documented here.
 
+## v1.5.0
+
+### Added
+- **Live Session Telemetry & `/stats` Dashboard.** Tracks and displays real-time **Tokens/sec (TPS)**, **Prompt Cache Hit %** (OpenAI `prompt_tokens_details.cached_tokens`, DeepSeek `prompt_cache_hit_tokens`, and Anthropic `cache_read_input_tokens`), **Average TTFT**, **Turns & Steps**, **LLM vs Tool time**, cumulative session tokens (`Uncached input`, `Cached input`, `Output`), and **Context Breakdown** (`System prompt`, `Tool definitions`, `Messages`) in the sidebar, status bar, and the new `/stats` command.
+
+### Fixed
+- **Fixed Windows `Mihani_Bash` shell quoting bug (`shell_windows.go`).** Switched Windows command execution to `SysProcAttr.CmdLine` with `cmd.exe /D /S /C "<cmd>"` so Go's `syscall.EscapeArg` no longer mangles double quotes or `$` variables inside `powershell -Command "..."`, `python -c "..."`, or `node -e "..."`.
+- **Eliminated invisible ghost characters in the composer blocking `/`.** `Composer.InsertString` and `Composer.SetValue` now strip NUL, C0/C1 control bytes, and stray zero-width characters at input time, and typing `/` over stray whitespace clears it immediately so the slash command palette opens on the first keypress.
+- **Cleaned duplicate aborted `thinking` blocks on Attempt-1 reconnects.** When a first request drops mid-stream before any tool completes, retrying now replaces the aborted partial blocks instead of stacking repeated `thinking` starts in the transcript.
+
 ## v1.4.1
 
 ### Fixed
