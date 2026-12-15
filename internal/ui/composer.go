@@ -49,9 +49,34 @@ func nlNormalize(s string) string {
 	return strings.ReplaceAll(s, "\r", "\n")
 }
 
+// sanitizeComposerText removes invisible control bytes (NUL, C0/C1 controls,
+// DEL) and stray zero-width/BOM markers that Windows ConPTY / terminals can
+// inject into key events, preventing invisible ghost characters from blocking
+// slash commands or requiring long Backspace holds to clear.
+func sanitizeComposerText(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if r == '\n' || r == '\t' {
+			b.WriteRune(r)
+			continue
+		}
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			continue
+		}
+		switch r {
+		case '\ufeff', '\u200b', '\u200e', '\u200f', '\u202a', '\u202b', '\u202c', '\u202d', '\u202e', '\u2066', '\u2067', '\u2068', '\u2069':
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
 func (c *Composer) SetValue(s string) {
+	s = sanitizeComposerText(nlNormalize(s))
 	c.lines = nil
-	for _, line := range strings.Split(nlNormalize(s), "\n") {
+	for _, line := range strings.Split(s, "\n") {
 		c.lines = append(c.lines, []rune(line))
 	}
 	if len(c.lines) == 0 {
@@ -69,7 +94,11 @@ func (c *Composer) Reset() {
 
 // InsertString inserts text at the cursor, honouring embedded newlines.
 func (c *Composer) InsertString(s string) {
-	parts := strings.Split(nlNormalize(s), "\n")
+	s = sanitizeComposerText(nlNormalize(s))
+	if s == "" {
+		return
+	}
+	parts := strings.Split(s, "\n")
 	line := c.lines[c.row]
 	head := append([]rune{}, line[:c.col]...)
 	tail := append([]rune{}, line[c.col:]...)

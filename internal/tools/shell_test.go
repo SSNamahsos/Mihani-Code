@@ -99,6 +99,21 @@ func TestBashStreamsOutputBeforeItStops(t *testing.T) {
 	}
 }
 
+func TestWindowsBashPreservesPowerShellQuotesAndDollarVars(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("windows-only cmd.exe quoting regression test")
+	}
+	root := t.TempDir()
+	cmd := `powershell -NoProfile -NonInteractive -Command "$x = 'quoted-ok'; Write-Output ($x + '-42')"`
+	out := Runner{Root: root}.Run(context.Background(), ToolBash, map[string]any{
+		"command": cmd,
+		"timeout": 15,
+	})
+	if !strings.Contains(out, "quoted-ok-42") {
+		t.Fatalf("Windows shell mangled PowerShell quotes/$ variable:\n%s", out)
+	}
+}
+
 func processAlive(pid string) bool {
 	if runtime.GOOS == "windows" {
 		out, err := exec.Command("tasklist", "/FI", "PID eq "+pid, "/NH").Output()

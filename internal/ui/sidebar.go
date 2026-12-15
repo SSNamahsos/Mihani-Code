@@ -119,7 +119,7 @@ func (m *Model) sidebarView() string {
 	}
 	lines = append(lines, dim.Render(truncate.String(modeLine+" · "+shortID(m.sessionID), uint(innerW))))
 
-	// 2. Context window
+	// 2. Context window + breakdown
 	window := m.cfg.ContextWindow
 	if window <= 0 {
 		window = 200_000
@@ -129,6 +129,49 @@ func (m *Model) sidebarView() string {
 	lines = append(lines, section("CONTEXT"))
 	lines = append(lines, contextBar(pct)+" "+dim.Render(fmt.Sprintf("%.0f%%", pct)))
 	lines = append(lines, faint.Render(fmt.Sprintf("%sk / %sk tokens", formatK(m.tokens), formatK(window))))
+	if m.agent != nil && m.tokens > 0 {
+		bd := m.agent.ContextBreakdown()
+		bdLine := fmt.Sprintf("sys %sk · tools %sk · msg %sk", formatK(bd.SystemTokens), formatK(bd.ToolSchemaTokens), formatK(bd.MessageTokens))
+		lines = append(lines, faint.Render(truncate.String(bdLine, uint(innerW))))
+	}
+
+	// 2b. Live session telemetry (TPS, cache hit %, TTFT, cumulative tokens)
+	st := m.sessionStats
+	if st.Steps == 0 && m.agent != nil {
+		st = m.agent.Stats()
+	}
+	if st.Steps > 0 {
+		lines = append(lines, "")
+		lines = append(lines, section("STATS"))
+		tpsPart := ""
+		if tps := st.AvgTPS(); tps > 0 {
+			tpsPart = fmt.Sprintf(" · %.0f tok/s", tps)
+		}
+		lines = append(lines, dim.Render(truncate.String(fmt.Sprintf("%dt %ds%s", st.Turns, st.Steps, tpsPart), uint(innerW))))
+		var row2 []string
+		if st.CacheReported {
+			cachePct := st.CacheHitPct()
+			cStyle := dim
+			switch {
+			case cachePct >= 70:
+				cStyle = lipgloss.NewStyle().Foreground(colGreen)
+			case cachePct >= 30:
+				cStyle = lipgloss.NewStyle().Foreground(colAmber)
+			}
+			row2 = append(row2, cStyle.Render(fmt.Sprintf("cache %.0f%%", cachePct)))
+		}
+		if ttft := st.AvgTTFT(); ttft > 0 {
+			row2 = append(row2, faint.Render("ttft "+formatShortDuration(ttft)))
+		}
+		if len(row2) > 0 {
+			lines = append(lines, strings.Join(row2, faint.Render(" · ")))
+		}
+		totLine := fmt.Sprintf("total %s tok", formatBigTokens(st.TotalTokens()))
+		if st.CachedInputTok > 0 {
+			totLine += fmt.Sprintf(" (%s cached)", formatBigTokens(st.CachedInputTok))
+		}
+		lines = append(lines, faint.Render(truncate.String(totLine, uint(innerW))))
+	}
 
 	// 3. Modified files
 	lines = append(lines, "")

@@ -10,9 +10,15 @@ import (
 
 func isWindows() bool { return true }
 
-func prepareProcess(cmd *exec.Cmd) {
+func prepareProcess(cmd *exec.Cmd, rawCommand string) {
+	// Pass the raw command verbatim to cmd.exe via SysProcAttr.CmdLine using
+	// /D (skip AutoRun) and /S /C "<cmd>" (strip only the single outer quote
+	// pair). Go's default exec.Command("cmd", "/C", rawCommand) runs
+	// syscall.EscapeArg which converts internal " into \", mangling PowerShell
+	// -Command "...", $ variables, and quoted paths inside cmd.exe.
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		CreationFlags: syscall.CREATE_NEW_PROCESS_GROUP,
+		CmdLine:       `cmd.exe /D /S /C "` + rawCommand + `"`,
 	}
 }
 

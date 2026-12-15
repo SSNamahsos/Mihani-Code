@@ -9,7 +9,7 @@ import (
 
 func isWindows() bool { return false }
 
-func prepareProcess(cmd *exec.Cmd) {
+func prepareProcess(cmd *exec.Cmd, _ string) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }
 

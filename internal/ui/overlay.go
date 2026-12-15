@@ -622,6 +622,7 @@ func (m *Model) command(s string) tea.Cmd {
 		m.changeOrder = nil
 		m.activeRaw.Reset()
 		m.tokens = 0
+		m.sessionStats = agent.SessionStats{}
 		if m.agent != nil {
 			m.agent.Reset()
 		}
@@ -643,6 +644,7 @@ func (m *Model) command(s string) tea.Cmd {
 		m.changeOrder = nil
 		m.activeRaw.Reset()
 		m.tokens = 0
+		m.sessionStats = agent.SessionStats{}
 		m.sessionID = session.NewID()
 		m.appendBlock(&block{kind: blockInfo, content: "started new session " + shortID(m.sessionID)})
 		m.relayout()
@@ -821,8 +823,11 @@ func (m *Model) command(s string) tea.Cmd {
 	case "/status":
 		mode := currentMode(m.modeIndex)
 		m.appendBlock(&block{kind: blockInfo, content: fmt.Sprintf(
-			"workspace  %s\nprovider   %s · %s\nmode       %s\nsession    %s",
+			"workspace  %s\nprovider   %s · %s\nmode       %s\nsession    %s\n(/stats for TPS, cache hit %%, and context breakdown)",
 			shortPath(m.root), m.cfg.ProviderLabel(), m.cfg.CurrentModel, mode.name, m.sessionID)})
+
+	case "/stats":
+		m.appendBlock(&block{kind: blockInfo, content: m.statsReport()})
 
 	case "/session":
 		m.saveSession()

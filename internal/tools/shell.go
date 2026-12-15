@@ -33,7 +33,7 @@ func (r Runner) runBash(parent context.Context, command string, timeoutSec int) 
 	if err != nil {
 		return "ERROR: " + err.Error()
 	}
-	prepareProcess(cmd)
+	prepareProcess(cmd, command)
 	cmd.Cancel = func() error { return killTree(cmd) }
 	if err := cmd.Start(); err != nil {
 		return "ERROR: " + err.Error()

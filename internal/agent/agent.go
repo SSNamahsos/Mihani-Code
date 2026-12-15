@@ -42,9 +42,11 @@ type Event struct {
 	Input      map[string]any
 	Tokens     int
 	MaxTokens  int
-	InputTok   int     // input tokens billed for the latest request
-	OutputTok  int     // output tokens billed for the latest request
-	CostUSD    float64 // USD billed for the latest request (delta, not cumulative)
+	InputTok   int           // input tokens billed for the latest request
+	OutputTok  int           // output tokens billed for the latest request
+	CachedTok  int           // prompt cache-hit tokens for the latest request
+	CostUSD    float64       // USD billed for the latest request (delta, not cumulative)
+	Stats      *SessionStats // live cumulative session telemetry snapshot
 	ToolCallID string
 	ToolResult string
 	Iteration  int
@@ -77,6 +79,12 @@ type Agent struct {
 	lspMu     sync.Mutex
 	lspMgr    *lsp.Manager
 	sharedLSP bool // true on child subagents borrowing parent's LSP manager
+
+	stats          statsTracker
+	lastStepCached int
+	lastStepDur    time.Duration
+	lastStepTTFT   time.Duration
+	lastStepGen    time.Duration
 }
 
 // LSP returns the workspace's lazy LSP manager, initializing it on first use.
@@ -92,7 +100,7 @@ func (a *Agent) LSP() *lsp.Manager {
 	return a.lspMgr
 }
 
-func (a *Agent) Reset()                           { a.history = nil; a.tokens = 0 }
+func (a *Agent) Reset()                           { a.history = nil; a.tokens = 0; a.stats.reset() }
 func (a *Agent) History() []map[string]any        { return a.history }
 func (a *Agent) Restore(history []map[string]any) { a.history = history; a.recount() }
 func (a *Agent) Tokens() int                      { return a.tokens }
@@ -188,6 +196,9 @@ func (a *Agent) runTurn(ctx context.Context, prompt, mode string, images []Image
 	}()
 	pricing.SetOverrides(a.Cfg.Pricing)
 	a.mode = strings.ToLower(mode)
+	if !resume {
+		a.stats.addTurn()
+	}
 	a.lengthNudges = 0  // continuation budget is per turn
 	a.proseNudges = 0   // prose-dump nudge budget is per turn
 	a.botchedNudges = 0 // botched-tool-call nudge budget is per turn
@@ -407,6 +418,8 @@ func (a *Agent) openAIRequestFull(ctx context.Context, p config.Provider, useToo
 	if base == "" {
 		base = "https://api.openai.com/v1"
 	}
+	reqStart := time.Now()
+	a.lastStepCached, a.lastStepDur, a.lastStepTTFT, a.lastStepGen = 0, 0, 0, 0
 	resp, err := a.postStream(ctx, base+"/chat/completions", body, true)
 	if err != nil {
 		// Some OpenAI-compatible gateways reject optional parameters outright
@@ -440,13 +453,14 @@ func (a *Agent) openAIRequestFull(ctx context.Context, p config.Provider, useToo
 	// OpenAI JSON completion object (Content-Type: application/json). Without
 	// this, the SSE scanner skips every line and loops 10x on errEmptyResponse.
 	if ct := strings.ToLower(resp.Header.Get("Content-Type")); strings.Contains(ct, "application/json") && !strings.Contains(ct, "text/event-stream") {
-		return a.parseOpenAINonStreamResponse(resp.Body, emit)
+		return a.parseOpenAINonStreamResponse(resp.Body, reqStart, emit)
 	}
 	var content strings.Builder
 	calls := map[int]*toolCallState{}
-	promptTokens, completionTokens, totalTokens := 0, 0, 0
+	promptTokens, completionTokens, totalTokens, cachedTokens := 0, 0, 0, 0
 	responseChars, argsChars := 0, 0
 	completed := false // finish_reason or [DONE] actually arrived
+	var firstTokAt time.Time
 	meter := a.newStreamMeter()
 	scanner := bufio.NewScanner(beatingReader{reader: resp.Body, watch: a.currentWatch()})
 	scanner.Buffer(make([]byte, 4096), 16*1024*1024)
@@ -485,9 +499,14 @@ func (a *Agent) openAIRequestFull(ctx context.Context, p config.Provider, useToo
 				FinishReason string `json:"finish_reason"`
 			} `json:"choices"`
 			Usage struct {
-				PromptTokens     int `json:"prompt_tokens"`
-				CompletionTokens int `json:"completion_tokens"`
-				TotalTokens      int `json:"total_tokens"`
+				PromptTokens        int `json:"prompt_tokens"`
+				CompletionTokens    int `json:"completion_tokens"`
+				TotalTokens         int `json:"total_tokens"`
+				PromptCacheHit      int `json:"prompt_cache_hit_tokens"`
+				CacheReadInput      int `json:"cache_read_input_tokens"`
+				PromptTokensDetails struct {
+					CachedTokens int `json:"cached_tokens"`
+				} `json:"prompt_tokens_details"`
 			} `json:"usage"`
 			Error *struct {
 				Message string `json:"message"`
@@ -534,6 +553,9 @@ func (a *Agent) openAIRequestFull(ctx context.Context, p config.Provider, useToo
 		if chunk.Usage.TotalTokens > 0 {
 			totalTokens = chunk.Usage.TotalTokens
 		}
+		if c := max(chunk.Usage.PromptTokensDetails.CachedTokens, max(chunk.Usage.PromptCacheHit, chunk.Usage.CacheReadInput)); c > 0 {
+			cachedTokens = c
+		}
 		if len(chunk.Choices) == 0 {
 			continue
 		}
@@ -543,16 +565,25 @@ func (a *Agent) openAIRequestFull(ctx context.Context, p config.Provider, useToo
 			completed = true
 		}
 		if delta.ReasoningContent != "" || delta.Reasoning != "" {
+			if firstTokAt.IsZero() {
+				firstTokAt = time.Now()
+			}
 			part := delta.ReasoningContent + delta.Reasoning
 			responseChars += len(part)
 			emit(Event{Kind: "reasoning", Text: part})
 		}
 		if delta.Content != "" {
+			if firstTokAt.IsZero() {
+				firstTokAt = time.Now()
+			}
 			content.WriteString(delta.Content)
 			responseChars += len(delta.Content)
 			emit(Event{Kind: "text", Text: delta.Content})
 		}
 		for _, deltaCall := range delta.ToolCalls {
+			if firstTokAt.IsZero() {
+				firstTokAt = time.Now()
+			}
 			state := calls[deltaCall.Index]
 			if state == nil {
 				state = &toolCallState{}
@@ -640,13 +671,20 @@ func (a *Agent) openAIRequestFull(ctx context.Context, p config.Provider, useToo
 	if promptTokens == 0 && totalTokens > completionTokens {
 		promptTokens = totalTokens - completionTokens
 	}
+	now := time.Now()
+	a.lastStepCached = cachedTokens
+	a.lastStepDur = now.Sub(reqStart)
+	if !firstTokAt.IsZero() {
+		a.lastStepTTFT = firstTokAt.Sub(reqStart)
+		a.lastStepGen = now.Sub(firstTokAt)
+	}
 	return assistant, result, promptTokens, completionTokens, responseChars + argsChars, parseIssues, nil
 }
 
 // clientUserAgent identifies Mihani Code cleanly instead of Go's default
 // "Go-http-client/1.1", which Cloudflare Browser Integrity Check blocks with
 // Error 1010 and several reverse-proxy WAFs throttle.
-const clientUserAgent = "Mihani-Code/1.4.1"
+const clientUserAgent = "Mihani-Code/1.5.0"
 
 func debugHTTPEnabled() bool {
 	v := strings.TrimSpace(os.Getenv("MIHANI_DEBUG_HTTP"))
@@ -679,7 +717,7 @@ func classifyInlineSSEErrorStatus(errType, errCode, msg string) int {
 
 // parseOpenAINonStreamResponse handles gateways that answer stream=true with a
 // standard non-streaming OpenAI JSON body.
-func (a *Agent) parseOpenAINonStreamResponse(body io.Reader, emit func(Event)) (map[string]any, []toolCall, int, int, int, []string, error) {
+func (a *Agent) parseOpenAINonStreamResponse(body io.Reader, reqStart time.Time, emit func(Event)) (map[string]any, []toolCall, int, int, int, []string, error) {
 	if a.watch != nil {
 		a.watch.stop()
 		a.watch = nil
@@ -706,9 +744,14 @@ func (a *Agent) parseOpenAINonStreamResponse(body io.Reader, emit func(Event)) (
 			FinishReason string `json:"finish_reason"`
 		} `json:"choices"`
 		Usage struct {
-			PromptTokens     int `json:"prompt_tokens"`
-			CompletionTokens int `json:"completion_tokens"`
-			TotalTokens      int `json:"total_tokens"`
+			PromptTokens        int `json:"prompt_tokens"`
+			CompletionTokens    int `json:"completion_tokens"`
+			TotalTokens         int `json:"total_tokens"`
+			PromptCacheHit      int `json:"prompt_cache_hit_tokens"`
+			CacheReadInput      int `json:"cache_read_input_tokens"`
+			PromptTokensDetails struct {
+				CachedTokens int `json:"cached_tokens"`
+			} `json:"prompt_tokens_details"`
 		} `json:"usage"`
 		Error *struct {
 			Message string `json:"message"`
@@ -779,6 +822,11 @@ func (a *Agent) parseOpenAINonStreamResponse(body io.Reader, emit func(Event)) (
 	if promptTok == 0 && totalTok > compTok {
 		promptTok = totalTok - compTok
 	}
+	dur := time.Since(reqStart)
+	a.lastStepCached = max(payload.Usage.PromptTokensDetails.CachedTokens, max(payload.Usage.PromptCacheHit, payload.Usage.CacheReadInput))
+	a.lastStepDur = dur
+	a.lastStepTTFT = dur
+	a.lastStepGen = dur
 	return assistant, result, promptTok, compTok, responseChars + argsChars, parseIssues, nil
 }
 
@@ -1028,6 +1076,8 @@ func (a *Agent) anthropicRequest(ctx context.Context, p config.Provider, mode st
 	req.Header.Set("User-Agent", clientUserAgent)
 	req.Header.Set("x-api-key", a.Cfg.Key(a.Cfg.CurrentProvider))
 	req.Header.Set("anthropic-version", "2023-06-01")
+	reqStart := time.Now()
+	a.lastStepCached, a.lastStepDur, a.lastStepTTFT, a.lastStepGen = 0, 0, 0, 0
 	resp, err := a.client().Do(req)
 	if err != nil {
 		return nil, nil, 0, 0, 0, classifyStream(watch, ctx, err)
@@ -1041,7 +1091,8 @@ func (a *Agent) anthropicRequest(ctx context.Context, p config.Provider, mode st
 	var text strings.Builder
 	var current *map[string]any
 	responseChars, liveChars := 0, 0
-	inputTokens, outputTokens := 0, 0
+	inputTokens, outputTokens, cachedTokens := 0, 0, 0
+	var firstTokAt time.Time
 	meter := a.newStreamMeter()
 	scanner := bufio.NewScanner(beatingReader{reader: resp.Body, watch: watch})
 	scanner.Buffer(make([]byte, 4096), 16*1024*1024)
@@ -1082,6 +1133,7 @@ func (a *Agent) anthropicRequest(ctx context.Context, p config.Provider, mode st
 			// Summing all three is what the context window actually holds.
 			inputTokens = event.Message.Usage.InputTokens + event.Message.Usage.CacheReadInputTokens +
 				event.Message.Usage.CacheCreationInputTokens
+			cachedTokens = event.Message.Usage.CacheReadInputTokens
 		case "message_delta":
 			if event.Usage.OutputTokens > 0 {
 				outputTokens = event.Usage.OutputTokens
@@ -1096,6 +1148,9 @@ func (a *Agent) anthropicRequest(ctx context.Context, p config.Provider, mode st
 			blocks = append(blocks, block)
 			current = &blocks[len(blocks)-1]
 		case "content_block_delta":
+			if firstTokAt.IsZero() {
+				firstTokAt = time.Now()
+			}
 			if event.Delta["type"] == "thinking_delta" {
 				part := fmt.Sprint(event.Delta["thinking"])
 				liveChars += len(part)
@@ -1146,6 +1201,13 @@ func (a *Agent) anthropicRequest(ctx context.Context, p config.Provider, mode st
 		}
 		calls = append(calls, toolCall{ID: fmt.Sprint(block["id"]), Name: fmt.Sprint(block["name"]), Input: input})
 	}
+	now := time.Now()
+	a.lastStepCached = cachedTokens
+	a.lastStepDur = now.Sub(reqStart)
+	if !firstTokAt.IsZero() {
+		a.lastStepTTFT = firstTokAt.Sub(reqStart)
+		a.lastStepGen = now.Sub(firstTokAt)
+	}
 	return message, calls, inputTokens, outputTokens, responseChars, nil
 }
 
@@ -1168,6 +1230,8 @@ func isParallelSafe(rawName string) bool {
 // Consecutive read-only calls run in parallel; mutating or interactive calls
 // run sequentially so approvals, snapshots, and file writes stay deterministic.
 func (a *Agent) runToolBatch(ctx context.Context, calls []toolCall, approve func(string, map[string]any) bool, emit func(Event)) ([]string, error) {
+	toolStart := time.Now()
+	defer func() { a.stats.addToolDuration(time.Since(toolStart)) }()
 	results := make([]string, len(calls))
 	if len(calls) == 1 {
 		res, err := a.runTool(ctx, calls[0].Name, calls[0].Input, calls[0].ID, approve, emit)
@@ -1548,13 +1612,28 @@ func (a *Agent) contextWindow() int {
 // the prompt, and a bare overwrite then reads as the agent having forgotten
 // the session.
 func (a *Agent) trackUsage(apiIn, apiOut, responseChars int, emit func(Event)) {
-	size := a.historyTokens() + responseChars/4
+	histTok := a.historyTokens()
+	size := histTok + responseChars/4
 	if billed := apiIn + apiOut; billed > size {
 		size = billed
 	}
 	a.tokens = size
+	inForStats := apiIn
+	if inForStats <= 0 {
+		inForStats = histTok
+	}
+	snap := a.stats.recordStep(inForStats, a.lastStepCached, apiOut, responseChars, a.lastStepDur, a.lastStepTTFT, a.lastStepGen)
 	cost := pricing.Cost(a.Cfg.CurrentModel, apiIn, apiOut)
-	emit(Event{Kind: "usage", Tokens: a.tokens, MaxTokens: a.contextWindow(), InputTok: apiIn, OutputTok: apiOut, CostUSD: cost})
+	emit(Event{
+		Kind:      "usage",
+		Tokens:    a.tokens,
+		MaxTokens: a.contextWindow(),
+		InputTok:  apiIn,
+		OutputTok: apiOut,
+		CachedTok: a.lastStepCached,
+		CostUSD:   cost,
+		Stats:     &snap,
+	})
 }
 
 // streamMeter keeps the context number moving while a reply streams. Without
