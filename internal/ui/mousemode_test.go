@@ -188,6 +188,7 @@ func TestMouseEventsNeverReachComposerWhileModalOpen(t *testing.T) {
 // crosses, so a single drag queued hundreds of full re-renders and the UI
 // locked up — the "the terminal crashes when I run /mouse" report.
 func TestMouseMotionStormStaysResponsive(t *testing.T) {
+	requireClipboard(t)
 	d := newE2E(t, 100, 30)
 	defer d.quit()
 	d.waitFor("first frame", func(s string) bool { return strings.TrimSpace(stripANSI(s)) != "" })
