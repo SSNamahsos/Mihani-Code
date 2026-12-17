@@ -1392,7 +1392,7 @@ func (m *Model) handleKey(x tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 			return m, nil, true
 		}
 		if m.busy {
-			if !strings.HasPrefix(value, "/") {
+			if !isSlashCommand(value) {
 				m.queued = value
 				m.input.Reset()
 				m.status = "queued"
@@ -1949,7 +1949,7 @@ func (m *Model) submit(s string) tea.Cmd {
 		m.appendProjectMemory(strings.TrimSpace(strings.TrimPrefix(s, "#")))
 		return nil
 	}
-	if strings.HasPrefix(s, "/") {
+	if isSlashCommand(s) {
 		return m.command(s)
 	}
 	return m.startTurn(s)
@@ -2758,7 +2758,22 @@ func (m *Model) saveSession() {
 
 func (m *Model) showCommands() bool {
 	value := strings.TrimLeft(m.input.Value(), " \t")
-	return strings.HasPrefix(value, "/") && !strings.ContainsAny(value, " \n")
+	return isSlashCommand(value) && !strings.ContainsAny(value, " \n")
+}
+
+// isSlashCommand reports whether s starts with a slash command such as
+// "/help" or "/model gpt". Command names never contain a second "/", so an
+// absolute path like "/home/me/shot.png" (what Linux and macOS terminals send
+// on drag-and-drop) is treated as text, not as a command.
+func isSlashCommand(s string) bool {
+	if !strings.HasPrefix(s, "/") {
+		return false
+	}
+	name := s[1:]
+	if i := strings.IndexAny(name, " \t\n"); i >= 0 {
+		name = name[:i]
+	}
+	return !strings.Contains(name, "/")
 }
 
 func (m *Model) toolBlockIndex(callID string) int {

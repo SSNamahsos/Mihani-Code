@@ -33,6 +33,18 @@ func newInput(value string) *Composer {
 
 // newTestModel builds a model whose components are fully initialized so
 // handlers can run without a terminal session.
+// requireClipboard skips tests that need a real system clipboard (xclip, xsel
+// or wl-clipboard on Linux) when none is installed, as on headless CI runners.
+func requireClipboard(t *testing.T) {
+	t.Helper()
+	if clipboard.Unsupported {
+		t.Skip("no system clipboard available")
+	}
+	if err := clipboard.WriteAll("mihani-clipboard-probe"); err != nil {
+		t.Skipf("no system clipboard available: %v", err)
+	}
+}
+
 func newTestModel(width, height int) Model {
 	ta := newInput("")
 	ta.SetWidth(maxInt(20, width-6))
@@ -1016,6 +1028,7 @@ func TestEnterClampsStalePaletteIndex(t *testing.T) {
 }
 
 func TestCtrlYCopiesLastReplyWithToast(t *testing.T) {
+	requireClipboard(t)
 	m := newTestModel(100, 40)
 	m.toastTTL = 250 * time.Millisecond
 	m.appendBlock(&block{kind: blockUser, content: "question"})
@@ -1495,6 +1508,7 @@ func TestUsageEventRecordsSpend(t *testing.T) {
 
 // Drag selection: press + motion arms the selection, release copies plain text.
 func TestDragSelectionCopiesText(t *testing.T) {
+	requireClipboard(t)
 	m := newTestModel(100, 40)
 	m.appendBlock(&block{kind: blockAssistant, content: "the answer text", finalized: true})
 	m.refreshView()
@@ -1515,6 +1529,7 @@ func TestDragSelectionCopiesText(t *testing.T) {
 
 // Selection lives in content coordinates, so wheel scrolling keeps it armed.
 func TestSelectionSurvivesScroll(t *testing.T) {
+	requireClipboard(t)
 	m := newTestModel(100, 30)
 	for i := 0; i < 12; i++ {
 		m.appendBlock(&block{kind: blockAssistant, content: fmt.Sprintf("line batch %02d with some words", i), finalized: true})
