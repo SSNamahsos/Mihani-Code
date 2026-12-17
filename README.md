@@ -2,7 +2,7 @@
 
 Mihani Code is a terminal AI coding agent. Open it in a project, ask for a change, and it reads, edits, and runs commands in that folder.
 
-Version 1.1 adds sign-in with your Mihani account and live weekly usage tracking, along with a collapsible session sidebar (`ctrl+b`), live fuzzy `@file` picker, searchable `/models` and `/resume` overlays, scrollable `/diff` viewer, atomic multi-edit, parallel read tools, isolated read-only subagent research, instant syntax diagnostics, smart `/compact` summarization, custom slash commands, and granular permission rules.
+Version 1.5 adds a live `/stats` dashboard (tokens per second, prompt cache hit rate, time to first token), on top of subagents with Git worktree isolation, real LSP and an AST repo map (1.4), right-to-left Persian and Arabic input, MCP servers, skills, custom slash commands, Mihani account sign-in with live usage tracking, and an Iran-hardened streaming connection that recovers from dropped requests.
 
 ## Install
 

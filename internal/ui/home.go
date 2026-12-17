@@ -90,8 +90,8 @@ func (m *Model) welcome() string {
 
 func (m *Model) homeCard() string {
 	const col = 48
-	newsHead := "New in 1.4"
-	newsBody := "Upgraded Subagents (explore/reviewer/architect/coder + Git worktree isolation, .mihani/agents/*.md), hardened Iran connection recovery, real LSP & AST Repo Map."
+	newsHead := "New in 1.5"
+	newsBody := "Live /stats dashboard (tokens/sec, prompt cache hit %, TTFT), fixed Windows shell quoting, and a cleaner composer with no ghost characters blocking /."
 	if m.updateReady() {
 		newsHead = m.updateLatest.Tag + " is available"
 		newsBody = "Click Changelog to read what is new and install it."
