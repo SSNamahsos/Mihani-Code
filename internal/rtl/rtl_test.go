@@ -137,3 +137,26 @@ func TestModeBidiKeepsBaseCodepoints(t *testing.T) {
 		t.Fatal("RTLBase wrong")
 	}
 }
+
+// Brackets inside a right-to-left run must show their mirror image, or a
+// reversed run reads ")متن(" instead of "(متن)".
+func TestDisplayMirrorsBracketsInRTLRun(t *testing.T) {
+	got := Display("سلام [دنیا]", ModeBidi)
+	if got != "[ایند] مالس" {
+		t.Fatalf("Display = %q, want %q", got, "[ایند] مالس")
+	}
+}
+
+// A bracket pair holding only left-to-right text (code) stays with that
+// text: the closing bracket must not jump into the Persian run.
+func TestDisplayKeepsCodeBracketsTogether(t *testing.T) {
+	cases := map[string]string{
+		"فایل (main.go) رو باز کن":    "نک زاب ور (main.go) لیاف",
+		"تابع `add(a, b)` رو درست کن": "نک تسرد ور `add(a, b)` عبات",
+	}
+	for in, want := range cases {
+		if got := Display(in, ModeBidi); got != want {
+			t.Fatalf("Display(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
