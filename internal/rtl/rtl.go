@@ -22,24 +22,24 @@ type forms struct{ isol, final, initial, medial rune }
 // arabicForms maps base letters (U+0600 block + Persian additions) to their
 // presentation forms. Letters missing from the table pass through unjoined.
 var arabicForms = map[rune]forms{
-	'\u0621': {isol: '\uFE80'},                                  // ء hamza
-	'\u0622': {isol: '\uFE81', final: '\uFE82'},                 // آ alef madda
-	'\u0623': {isol: '\uFE83', final: '\uFE84'},                 // أ alef hamza above
-	'\u0624': {isol: '\uFE85', final: '\uFE86'},                 // ؤ waw hamza
-	'\u0625': {isol: '\uFE87', final: '\uFE88'},                 // إ alef hamza below
+	'\u0621': {isol: '\uFE80'},                                                       // ء hamza
+	'\u0622': {isol: '\uFE81', final: '\uFE82'},                                      // آ alef madda
+	'\u0623': {isol: '\uFE83', final: '\uFE84'},                                      // أ alef hamza above
+	'\u0624': {isol: '\uFE85', final: '\uFE86'},                                      // ؤ waw hamza
+	'\u0625': {isol: '\uFE87', final: '\uFE88'},                                      // إ alef hamza below
 	'\u0626': {isol: '\uFE89', final: '\uFE8A', initial: '\uFE8B', medial: '\uFE8C'}, // ئ yeh hamza
-	'\u0627': {isol: '\uFE8D', final: '\uFE8E'},                 // ا alef
+	'\u0627': {isol: '\uFE8D', final: '\uFE8E'},                                      // ا alef
 	'\u0628': {isol: '\uFE8F', final: '\uFE90', initial: '\uFE91', medial: '\uFE92'}, // ب beh
-	'\u0629': {isol: '\uFE93', final: '\uFE94'},                 // ة teh marbuta
+	'\u0629': {isol: '\uFE93', final: '\uFE94'},                                      // ة teh marbuta
 	'\u062A': {isol: '\uFE95', final: '\uFE96', initial: '\uFE97', medial: '\uFE98'}, // ت teh
 	'\u062B': {isol: '\uFE99', final: '\uFE9A', initial: '\uFE9B', medial: '\uFE9C'}, // ث theh
 	'\u062C': {isol: '\uFE9D', final: '\uFE9E', initial: '\uFE9F', medial: '\uFEA0'}, // ج jeem
 	'\u062D': {isol: '\uFEA1', final: '\uFEA2', initial: '\uFEA3', medial: '\uFEA4'}, // ح hah
 	'\u062E': {isol: '\uFEA5', final: '\uFEA6', initial: '\uFEA7', medial: '\uFEA8'}, // خ khah
-	'\u062F': {isol: '\uFEA9', final: '\uFEAA'},                 // د dal
-	'\u0630': {isol: '\uFEAB', final: '\uFEAC'},                 // ذ thal
-	'\u0631': {isol: '\uFEAD', final: '\uFEAE'},                 // ر reh
-	'\u0632': {isol: '\uFEAF', final: '\uFEB0'},                 // ز zain
+	'\u062F': {isol: '\uFEA9', final: '\uFEAA'},                                      // د dal
+	'\u0630': {isol: '\uFEAB', final: '\uFEAC'},                                      // ذ thal
+	'\u0631': {isol: '\uFEAD', final: '\uFEAE'},                                      // ر reh
+	'\u0632': {isol: '\uFEAF', final: '\uFEB0'},                                      // ز zain
 	'\u0633': {isol: '\uFEB1', final: '\uFEB2', initial: '\uFEB3', medial: '\uFEB4'}, // س seen
 	'\u0634': {isol: '\uFEB5', final: '\uFEB6', initial: '\uFEB7', medial: '\uFEB8'}, // ش sheen
 	'\u0635': {isol: '\uFEB9', final: '\uFEBA', initial: '\uFEBB', medial: '\uFEBC'}, // ص sad
@@ -55,16 +55,16 @@ var arabicForms = map[rune]forms{
 	'\u0645': {isol: '\uFEE1', final: '\uFEE2', initial: '\uFEE3', medial: '\uFEE4'}, // م meem
 	'\u0646': {isol: '\uFEE5', final: '\uFEE6', initial: '\uFEE7', medial: '\uFEE8'}, // ن noon
 	'\u0647': {isol: '\uFEE9', final: '\uFEEA', initial: '\uFEEB', medial: '\uFEEC'}, // ه heh
-	'\u0648': {isol: '\uFEED', final: '\uFEEE'},                 // و waw
-	'\u0649': {isol: '\uFEEF', final: '\uFEF0'},                 // ى alef maksura
+	'\u0648': {isol: '\uFEED', final: '\uFEEE'},                                      // و waw
+	'\u0649': {isol: '\uFEEF', final: '\uFEF0'},                                      // ى alef maksura
 	'\u064A': {isol: '\uFEF1', final: '\uFEF2', initial: '\uFEF3', medial: '\uFEF4'}, // ي arabic yeh
 	'\u067E': {isol: '\uFB56', final: '\uFB57', initial: '\uFB58', medial: '\uFB59'}, // پ peh
 	'\u0686': {isol: '\uFB7C', final: '\uFB7D', initial: '\uFB7E', medial: '\uFB7F'}, // چ tcheh
-	'\u0698': {isol: '\uFB8A', final: '\uFB8B'},                 // ژ jeh
+	'\u0698': {isol: '\uFB8A', final: '\uFB8B'},                                      // ژ jeh
 	'\u06A9': {isol: '\uFB8E', final: '\uFB8F', initial: '\uFB90', medial: '\uFB91'}, // ک keheh
 	'\u06AF': {isol: '\uFB92', final: '\uFB93', initial: '\uFB94', medial: '\uFB95'}, // گ gaf
 	'\u06CC': {isol: '\uFBFC', final: '\uFBFD', initial: '\uFBFE', medial: '\uFBFF'}, // ی farsi yeh
-	'\u06D2': {isol: '\uFBAE', final: '\uFBAF'},                 // ے yeh barree
+	'\u06D2': {isol: '\uFBAE', final: '\uFBAF'},                                      // ے yeh barree
 }
 
 // rightJoin lists letters that connect to the PREVIOUS letter only (they never
@@ -88,7 +88,7 @@ var lamAlef = map[rune]bool{
 }
 
 const (
-	lamAlefIsol = '\uFEFB'
+	lamAlefIsol  = '\uFEFB'
 	lamAlefFinal = '\uFEFC'
 )
 
@@ -335,7 +335,7 @@ func joinCells(cells []cell) string {
 func reorder(cells []cell, base bidi.Direction) string {
 	logical := stripEscapes(joinCells(cells))
 	p := &bidi.Paragraph{}
-	if _, err := p.SetString(logical, bidi.DefaultDirection(base)); err != nil {
+	if _, err := p.SetString(classifyBrackets(logical), bidi.DefaultDirection(base)); err != nil {
 		return joinCells(cells)
 	}
 	ord, err := p.Order()
@@ -351,6 +351,14 @@ func reorder(cells []cell, base bidi.Direction) string {
 		if run.Direction() == bidi.RightToLeft {
 			for i2, j := 0, len(seg)-1; i2 < j; i2, j = i2+1, j-1 {
 				seg[i2], seg[j] = seg[j], seg[i2]
+			}
+			// Rule L4: characters with a mirrored glyph (brackets, guillemets)
+			// show their mirror image inside a right-to-left run, otherwise
+			// "(متن)" would read as ")متن(" once the run is reversed.
+			for k := range seg {
+				if m, ok := mirrored[seg[k].r]; ok {
+					seg[k].r = m
+				}
 			}
 		}
 		runs = append(runs, seg)
@@ -369,4 +377,72 @@ func reorder(cells []cell, base bidi.Direction) string {
 		b.WriteString(joinCells(seg))
 	}
 	return b.String()
+}
+
+// mirrored maps each bidi-mirrored character to its mirror image (rule L4).
+var mirrored = map[rune]rune{
+	'(': ')', ')': '(',
+	'[': ']', ']': '[',
+	'{': '}', '}': '{',
+	'<': '>', '>': '<',
+	'«': '»', '»': '«',
+	'‹': '›', '›': '‹',
+}
+
+// bracketOpen maps each opening bracket to its closing partner.
+var bracketOpen = map[rune]rune{'(': ')', '[': ']', '{': '}'}
+
+// strongDir classifies a rune as strong right-to-left (+1), strong
+// left-to-right (-1) or neither (0), using the same ranges as baseDirection.
+func strongDir(r rune) int {
+	switch {
+	case r >= 0x0590 && r <= 0x05FF, r >= 0x0600 && r <= 0x06FF,
+		r >= 0x0750 && r <= 0x077F, r >= 0xFB50 && r <= 0xFDFF,
+		r >= 0xFE70 && r <= 0xFEFF:
+		return 1
+	case (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
+		return -1
+	}
+	return 0
+}
+
+// classifyBrackets approximates bidi rule N0 (paired brackets), which the
+// x/text resolver does not apply: a bracket pair whose contents are purely
+// left-to-right (code such as add(a, b) inside a Persian sentence) must
+// resolve as left-to-right too, or the closing bracket is pulled into the
+// surrounding Persian run and lands on the wrong side. The returned string
+// is used only to classify characters; it keeps the same rune count, so the
+// display cells stay aligned with the resolved runs and are never changed.
+func classifyBrackets(s string) string {
+	rs := []rune(s)
+	type open struct {
+		idx   int
+		close rune
+	}
+	var stack []open
+	out := append([]rune(nil), rs...)
+	for i, r := range rs {
+		if c, ok := bracketOpen[r]; ok {
+			stack = append(stack, open{i, c})
+			continue
+		}
+		if len(stack) == 0 || r != stack[len(stack)-1].close {
+			continue
+		}
+		o := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		hasL, hasR := false, false
+		for _, x := range rs[o.idx+1 : i] {
+			switch strongDir(x) {
+			case -1:
+				hasL = true
+			case 1:
+				hasR = true
+			}
+		}
+		if hasL && !hasR {
+			out[o.idx], out[i] = 'a', 'a'
+		}
+	}
+	return string(out)
 }
