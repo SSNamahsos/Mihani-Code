@@ -2,8 +2,10 @@ package ui
 
 import (
 	"fmt"
+	"github.com/SSNamahsos/Mihani-Code/internal/rtl"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/muesli/reflow/truncate"
@@ -226,7 +228,7 @@ func (m *Model) sidebarView() string {
 				lines = append(lines, faint.Render(fmt.Sprintf("… +%d more (/todos)", len(todoLines)-shown)))
 				break
 			}
-			t := truncate.String(tl, uint(innerW))
+			t := sidebarTodoLine(tl, innerW)
 			switch {
 			case strings.HasPrefix(tl, "✓"):
 				lines = append(lines, lipgloss.NewStyle().Foreground(colGreen).Render(t))
@@ -301,4 +303,19 @@ func truncateMiddle(s string, maxW int) string {
 	}
 	tail := maxW - 2
 	return "…" + s[len(s)-tail:]
+}
+
+// sidebarTodoLine truncates one todo row to the sidebar width and prepares
+// it for display. The status glyph ("✓ ", "◐ ", "○ ") stays on the left;
+// the task text after it goes through the RTL display transform so Persian
+// todos read in the right order instead of letter-reversed. Truncation runs
+// on the logical text first, so a long Persian todo loses its end, not its
+// beginning.
+func sidebarTodoLine(line string, width int) string {
+	t := truncate.String(line, uint(maxInt(1, width)))
+	prefix, rest := "", t
+	if rs := []rune(t); len(rs) >= 2 && rs[1] == ' ' && !unicode.IsLetter(rs[0]) && !unicode.IsDigit(rs[0]) {
+		prefix, rest = string(rs[:2]), string(rs[2:])
+	}
+	return prefix + rtl.Display(rest, rtlMode)
 }

@@ -451,11 +451,17 @@ func stripANSI(s string) string {
 	return out.String()
 }
 
+// formatK formats a token count in thousands, without the "k" suffix that
+// every caller appends. Counts under 1000 used to come back unscaled, so a
+// 669-token system prompt rendered as "669k".
 func formatK(n int) string {
-	if n >= 1000 {
-		return fmt.Sprintf("%.1f", float64(n)/1000)
+	if n <= 0 {
+		return "0"
 	}
-	return fmt.Sprint(n)
+	if n < 100 {
+		return "0.1"
+	}
+	return fmt.Sprintf("%.1f", float64(n)/1000)
 }
 
 func shortPath(path string) string {

@@ -1950,7 +1950,16 @@ func (m *Model) submit(s string) tea.Cmd {
 		return nil
 	}
 	if isSlashCommand(s) {
-		return m.command(s)
+		before := len(m.blocks)
+		cmd := m.command(s)
+		// Most commands only append an info block. Without a relayout the
+		// viewport keeps its old (empty) content, so /help typed on a fresh
+		// session left the screen blank until something else redrew it.
+		m.relayout()
+		if len(m.blocks) == before+1 && m.blocks[before].kind == blockInfo {
+			m.showBlockTop(before)
+		}
+		return cmd
 	}
 	return m.startTurn(s)
 }
@@ -2808,4 +2817,25 @@ func (m *Model) filteredCommands() []commandItem {
 		}
 	}
 	return items
+}
+
+// showBlockTop scrolls so a block that is taller than the viewport is read
+// from its first line (a long /help or /stats would otherwise open on its
+// tail), and stops auto-following like a manual scroll up. Shorter blocks
+// are left alone, so normal bottom-following is unchanged.
+func (m *Model) showBlockTop(idx int) {
+	if idx < 0 || idx >= len(m.blockLines) || m.blockLines[idx] <= m.view.Height {
+		return
+	}
+	start := 0
+	for i := 0; i <= idx; i++ {
+		if i < len(m.blockGap) {
+			start += m.blockGap[i]
+		}
+		if i < idx {
+			start += m.blockLines[i]
+		}
+	}
+	m.view.SetYOffset(start)
+	m.stickBottom = false
 }
