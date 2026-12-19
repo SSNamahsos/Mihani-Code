@@ -2,6 +2,13 @@
 
 All notable changes to Mihani Code are documented here.
 
+## v1.6.0
+
+### Fixed
+- **Model errors no longer show up as "Your Mihani weekly quota is used up".** Errors that arrive inside a 200 response (SSE error events and JSON error bodies) used to be classified as if they were HTTP 402, so any model-side failure that was not an upstream relay error was reported as the user's weekly quota being spent, even at 2% usage. They are now classified without a status, so only the site's explicit codes (`credits_exhausted`, `device_credits_exhausted`, "weekly quota", "insufficient credits") count as your own quota.
+- **A bare HTTP 402 is only your quota when it talks about credit.** Classification now reads the server's own body instead of the status-prefixed message, so the status text "Payment Required" no longer looks like a billing failure. A 402 with no credit, quota or balance wording shows the server's real text and is not retried.
+- **Model refusals say so.** A denial about the model itself (not enabled for your plan, requires a higher tier, retired, and similar) is reported as a model error that quotes the server's reason and points at `/models`, instead of as a usage problem.
+
 ## v1.5.0
 
 ### Added

@@ -534,7 +534,9 @@ func (a *Agent) openAIRequestFull(ctx context.Context, p config.Provider, useToo
 					message: "The model \"" + a.Cfg.CurrentModel + "\" is not available on this provider right now — pick another one with /models.",
 				}
 			}
-			if qerr := quotaFailure(402, msg, a.Cfg.CurrentModel); qerr != nil {
+			// No HTTP status exists for an error inside a 200 stream: pass 0 so it
+			// is never mistaken for a 402 "quota used up".
+			if qerr := quotaFailure(0, msg, a.Cfg.CurrentModel); qerr != nil {
 				return nil, nil, 0, 0, 0, nil, qerr
 			}
 			status := classifyInlineSSEErrorStatus(chunk.Error.Type, fmt.Sprint(chunk.Error.Code), msg)
@@ -684,7 +686,7 @@ func (a *Agent) openAIRequestFull(ctx context.Context, p config.Provider, useToo
 // clientUserAgent identifies Mihani Code cleanly instead of Go's default
 // "Go-http-client/1.1", which Cloudflare Browser Integrity Check blocks with
 // Error 1010 and several reverse-proxy WAFs throttle.
-const clientUserAgent = "Mihani-Code/1.5.0"
+const clientUserAgent = "Mihani-Code/1.6.0"
 
 func debugHTTPEnabled() bool {
 	v := strings.TrimSpace(os.Getenv("MIHANI_DEBUG_HTTP"))
@@ -772,7 +774,7 @@ func (a *Agent) parseOpenAINonStreamResponse(body io.Reader, reqStart time.Time,
 				message: "The model \"" + a.Cfg.CurrentModel + "\" is not available on this provider right now — pick another one with /models.",
 			}
 		}
-		if qerr := quotaFailure(402, msg, a.Cfg.CurrentModel); qerr != nil {
+		if qerr := quotaFailure(0, msg, a.Cfg.CurrentModel); qerr != nil {
 			return nil, nil, 0, 0, 0, nil, qerr
 		}
 		status := classifyInlineSSEErrorStatus(payload.Error.Type, fmt.Sprint(payload.Error.Code), msg)
@@ -1980,12 +1982,40 @@ func containsAny(b string, words []string) bool {
 	return false
 }
 
+// creditWords are the wording a genuine "you are out of credit" answer uses.
+// A bare 402 only counts as the user's own quota when it talks like this;
+// otherwise it is some other denial and the server's own text must be shown.
+var creditWords = []string{
+	"credit", "quota", "balance", "top up", "top-up", "topup", "recharge", "exhaust",
+	"insufficient fund", "out of fund",
+}
+
+// modelRefusalWords, together with the word "model", mark a denial that is
+// about the chosen model (plan gating, not enabled, retired, ...) rather than
+// about the user's allowance.
+var modelRefusalWords = []string{
+	"not enabled", "not allowed", "not permitted", "not available", "not included",
+	"no access", "access denied", "permission", "requires", "restricted", "disabled",
+	"upgrade", "tier", "your plan", "deprecated", "retired",
+}
+
+// looksLikeModelRefusal reports whether a denial is about the model itself.
+func looksLikeModelRefusal(body string) bool {
+	b := strings.ToLower(body)
+	return strings.Contains(b, "model") && containsAny(b, modelRefusalWords)
+}
+
 // looksLikeOwnQuotaExhausted is the user's own weekly allowance being spent.
+// status is the real HTTP status, or 0 for an error carried inside a 200
+// response (SSE error event / JSON error body) where no status exists — such
+// an error must never be promoted to a quota failure by status alone.
 func looksLikeOwnQuotaExhausted(status int, body string) bool {
-	if status == 402 && !looksLikeUpstreamFailure(body) {
+	lower := strings.ToLower(body)
+	if containsAny(lower, ownQuotaMarkers) {
 		return true
 	}
-	return containsAny(strings.ToLower(body), ownQuotaMarkers)
+	return status == 402 && !looksLikeUpstreamFailure(body) && !looksLikeModelRefusal(body) &&
+		containsAny(lower, creditWords)
 }
 
 // looksLikeChannelQuotaExhausted is the relay behind the model being dry. It
@@ -2101,7 +2131,9 @@ func providerError(resp *http.Response, currentModel string) error {
 			return &providerModelError{message: "The model \"" + currentModel +
 				"\" is not available on this provider right now — pick another one with /models (or /providers). Nothing is wrong with your setup; this model simply has no channel upstream."}
 		}
-		if qerr := quotaFailure(resp.StatusCode, msg, currentModel); qerr != nil {
+		// Classify on the server's own body, never on msg: msg carries the HTTP
+		// status text, and "402 Payment Required" would itself look like billing.
+		if qerr := quotaFailure(resp.StatusCode, bodyStr, currentModel); qerr != nil {
 			return qerr
 		}
 		return &providerHTTPError{status: resp.StatusCode, message: msg, droppable: droppable}
@@ -2115,7 +2147,7 @@ func providerError(resp *http.Response, currentModel string) error {
 		return &providerModelError{message: "The model \"" + currentModel +
 			"\" is not available on this provider right now — pick another one with /models (or /providers). Nothing is wrong with your setup; this model simply has no channel upstream."}
 	}
-	if qerr := quotaFailure(resp.StatusCode, msg, currentModel); qerr != nil {
+	if qerr := quotaFailure(resp.StatusCode, excerpt, currentModel); qerr != nil {
 		return qerr
 	}
 	return &providerHTTPError{status: resp.StatusCode, message: msg, droppable: droppable}
@@ -2123,14 +2155,43 @@ func providerError(resp *http.Response, currentModel string) error {
 
 // quotaFailure decides which of the two balance failures this is and returns
 // the matching, non-retriable error (nil when neither matches).
+//
+// status is the real HTTP status, or 0 for an error that arrived inside a 200
+// response. A denial about the model itself is reported as a model error with
+// the server's own wording, never as the user's quota.
 func quotaFailure(status int, body, model string) error {
 	switch {
-	case looksLikeOwnQuotaExhausted(status, body):
+	case containsAny(strings.ToLower(body), ownQuotaMarkers):
 		return &providerCreditError{status: status, message: ownQuotaMessage()}
 	case looksLikeChannelQuotaExhausted(status, body):
 		return &providerCreditError{status: status, message: channelQuotaMessage(model)}
+	case looksLikeModelRefusal(body):
+		return &providerModelError{message: modelRefusalMessage(model, body)}
+	case looksLikeOwnQuotaExhausted(status, body):
+		return &providerCreditError{status: status, message: ownQuotaMessage()}
 	}
 	return nil
+}
+
+// modelRefusalMessage tells the user the server refused this model and quotes
+// the server's reason so a real cause is never hidden behind a canned line.
+func modelRefusalMessage(model, body string) string {
+	reason := strings.TrimSpace(body)
+	var payload struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+		Message string `json:"message"`
+	}
+	if json.Unmarshal([]byte(reason), &payload) == nil {
+		if payload.Error.Message != "" {
+			reason = payload.Error.Message
+		} else if payload.Message != "" {
+			reason = payload.Message
+		}
+	}
+	return "The server refused the model \"" + model + "\": " + clip(reason, 240) +
+		". This is about the model, not your usage — pick another one with /models (or /providers)."
 }
 
 // ownQuotaMessage: the user's weekly allowance is spent. They can wait or pay.
