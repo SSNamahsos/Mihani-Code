@@ -730,15 +730,24 @@ func TestTurnRetriesRetriableFailures(t *testing.T) {
 	m.agent = &agent.Agent{Cfg: m.cfg, Client: server.Client()}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	err := m.runTurn(ctx, "hello", "build", func(string, map[string]any) bool { return true }, func(agent.Event) {})
+	// Events are applied on the model like the live app does (the loop itself
+	// never touches the model); remember the status each reconnect showed.
+	var reconnectStatus string
+	emit := func(ev agent.Event) {
+		m.handle(ev)
+		if ev.Kind == "reconnecting" {
+			reconnectStatus = m.activity
+		}
+	}
+	err := m.runTurn(ctx, "hello", "build", func(string, map[string]any) bool { return true }, emit)
 	if err != nil {
 		t.Fatalf("turn should succeed after retries, got %v", err)
 	}
 	if calls != 3 {
 		t.Fatalf("expected 2 failures + 1 success, got %d calls", calls)
 	}
-	if !strings.Contains(m.activity, "reconnecting 2/10") {
-		t.Fatalf("status should show reconnect progress, got %q", m.activity)
+	if !strings.Contains(reconnectStatus, "reconnecting 2/10") {
+		t.Fatalf("status should show reconnect progress, got %q", reconnectStatus)
 	}
 	if got := len(m.agent.History()); got != 3 {
 		t.Fatalf("history should hold system+user+assistant exactly once, got %d entries", got)

@@ -2152,7 +2152,7 @@ func (m *Model) startTurn(prompt string) tea.Cmd {
 		}
 	}
 	return tea.Sequence(tick(), safeCmd(func() tea.Msg {
-		return resultMsg{m.runTurnWithImages(ctx, expanded, modeName, images, approve, emit)}
+		return resultMsg{retryTurn(ctx, a, expanded, modeName, images, approve, emit)}
 	}))
 }
 
@@ -2239,33 +2239,44 @@ func (m *Model) runTurn(ctx context.Context, prompt, modeName string, approve fu
 }
 
 func (m *Model) runTurnWithImages(ctx context.Context, prompt, modeName string, images []agent.ImageAttachment, approve func(string, map[string]any) bool, emit func(agent.Event)) error {
-	a := m.agent
+	return retryTurn(ctx, m.agent, prompt, modeName, images, approve, emit)
+}
+
+// retriesExhausted wraps the last failure when the reconnect loop gave up, so
+// the UI can say how many times it retried without the loop writing UI state.
+type retriesExhausted struct {
+	err     error
+	retries int
+}
+
+func (e *retriesExhausted) Error() string { return e.err.Error() }
+func (e *retriesExhausted) Unwrap() error { return e.err }
+
+// retryTurn is the reconnect loop. It runs on a background goroutine, so it
+// must NEVER touch the Model: the UI goroutine reads and writes the same
+// fields (transcript blocks, the viewport, the status line) every frame, and
+// Go aborts the whole process on a concurrent map access — the overnight
+// "crash with a wall of goroutines" report. Everything it needs to say goes
+// through emit (program.Send), and the UI applies it on its own goroutine.
+func retryTurn(ctx context.Context, a *agent.Agent, prompt, modeName string, images []agent.ImageAttachment, approve func(string, map[string]any) bool, emit func(agent.Event)) error {
 	before := len(a.History())
 	var lastErr error
 	soft := 0 // consecutive unrecognised failures; capped by agent.SoftRetryLimit
 	for attempt := 1; attempt <= maxTurnAttempts; attempt++ {
 		if attempt > 1 {
 			delay := turnBackoffs[minInt(attempt-2, len(turnBackoffs)-1)]
-			// Count consecutive failures in the CURRENT episode: live provider
-			// progress resets m.reconnectFailures (see handle), so after the AI
-			// has worked and then drops again the counter restarts from 1/10
-			// instead of continuing e.g. from 8/10. N = how many attempts in a
-			// row the provider has failed since it last produced output.
-			m.reconnectFailures++
 			reason := ""
 			if lastErr != nil {
 				reason = " · " + truncateText(firstLine(agent.DescribeError(lastErr)), 54)
 			}
-			m.activity = fmt.Sprintf("reconnecting %d/%d · retry in %ds%s", m.reconnectFailures, maxTurnAttempts, int(delay.Seconds()), reason)
-			m.status = m.activity
-			m.refreshView()
+			// The UI counts consecutive failures (live provider progress resets
+			// that count) and shows "reconnecting N/10 · retry in Ns".
+			emit(agent.Event{Kind: "reconnecting", Text: reason, Iteration: int(delay.Seconds())})
 			select {
 			case <-time.After(delay):
 			case <-ctx.Done():
 				return ctx.Err()
 			}
-			m.closeActiveAssistant()
-			m.closeActiveThinking()
 			a.ForceFreshConnection()
 		}
 		if attempt > 1 && a.HasTurnProgress(before) {
@@ -2284,11 +2295,9 @@ func (m *Model) runTurnWithImages(ctx context.Context, prompt, modeName string, 
 			lastErr = a.SendWithImages(ctx, prompt, modeName, images, approve, emit)
 		}
 		if lastErr == nil {
-			m.reconnectFailures = 0
 			return nil
 		}
 		if ctx.Err() != nil || !agent.Retriable(lastErr) {
-			m.reconnectFailures = 0
 			return lastErr
 		}
 		if agent.SoftRetry(lastErr) {
@@ -2296,16 +2305,13 @@ func (m *Model) runTurnWithImages(ctx context.Context, prompt, modeName string, 
 			if soft >= agent.SoftRetryLimit {
 				// Still failing the same unfamiliar way: show the server's own
 				// words instead of a vague "connection dropped" message.
-				m.reconnectFailures = 0
 				return lastErr
 			}
 		} else {
 			soft = 0
 		}
 	}
-	m.lastRetries = maxTurnAttempts - 1
-	m.reconnectFailures = 0
-	return lastErr
+	return &retriesExhausted{err: lastErr, retries: maxTurnAttempts - 1}
 }
 
 func (m *Model) finishTurn(x resultMsg) tea.Cmd {
@@ -2316,7 +2322,13 @@ func (m *Model) finishTurn(x resultMsg) tea.Cmd {
 	m.keyKind = "" // next turn re-evaluates the credential variant
 	m.saveSession()
 	m.refreshBranch()
+	m.reconnectFailures = 0
 	err := x.err
+	var exhausted *retriesExhausted
+	if errors.As(err, &exhausted) {
+		m.lastRetries = exhausted.retries
+		err = exhausted.err
+	}
 	cancelled := err != nil && (errors.Is(err, context.Canceled) ||
 		strings.Contains(err.Error(), "context canceled") ||
 		strings.Contains(err.Error(), "declined"))
@@ -2394,6 +2406,17 @@ func (m *Model) handle(e agent.Event) {
 	case "activity":
 		m.activity = e.Text
 		m.status = e.Text
+
+	case "reconnecting":
+		// A retry is about to wait. Counted here, on the UI goroutine: live
+		// provider output resets the count, so after the AI has worked and then
+		// drops again it restarts from 1/10 instead of continuing from 8/10.
+		m.reconnectFailures++
+		m.activity = fmt.Sprintf("reconnecting %d/%d · retry in %ds%s", m.reconnectFailures, maxTurnAttempts, e.Iteration, e.Text)
+		m.status = m.activity
+		m.closeActiveAssistant()
+		m.closeActiveThinking()
+		m.refreshView()
 
 	case "tool_start", "tool":
 		m.closeActiveAssistant()

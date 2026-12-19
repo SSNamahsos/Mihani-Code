@@ -14,7 +14,7 @@ import (
 )
 
 // version is overridden at build time with -ldflags "-X main.version=..."
-var version = "v1.6.1"
+var version = "v1.6.2"
 
 type multiFlag []string
 
@@ -46,6 +46,11 @@ func main() {
 	if *showVer {
 		fmt.Println("mihani", version)
 		return
+	}
+
+	// Record unrecoverable crashes in ~/.mihani/crash.log; the terminal dump is gone by morning.
+	if f := installCrashLog(); f != nil {
+		defer f.Close()
 	}
 
 	// Clear a pre-update binary left behind by an interrupted in-place swap.

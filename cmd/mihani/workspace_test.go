@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"strings"
 	"testing"
 
@@ -97,5 +98,21 @@ func TestVersionMatchesChangelog(t *testing.T) {
 	}
 	if !strings.HasPrefix(version, "v") {
 		t.Fatalf("version %q should start with v", version)
+	}
+}
+
+func TestInstallCrashLogCreatesFile(t *testing.T) {
+	isolatedHome(t)
+	f := installCrashLog()
+	if f == nil {
+		t.Fatal("crash log was not set up")
+	}
+	t.Cleanup(func() {
+		debug.SetCrashOutput(nil, debug.CrashOptions{}) // release the runtime's own handle
+		f.Close()
+	})
+	p, _ := crashLogPath()
+	if _, err := os.Stat(p); err != nil {
+		t.Fatalf("crash log file missing: %v", err)
 	}
 }

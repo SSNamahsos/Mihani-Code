@@ -1,11 +1,17 @@
 package ui
 
 import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/SSNamahsos/Mihani-Code/internal/agent"
 	"github.com/SSNamahsos/Mihani-Code/internal/config"
@@ -92,4 +98,63 @@ func TestResumeOverlayListsConversationOnce(t *testing.T) {
 		t.Fatalf("overlay=%q rows=%d, want 1 row", m.overlay, len(m.resumeRecords))
 	}
 	_ = agent.SoftRetryLimit
+}
+
+// The reconnect loop runs on a background goroutine, so it must report
+// progress through events and never write the Model itself. Writing UI state
+// from there raced with the UI loop (the overnight crash: Go aborts on a
+// concurrent map access and dumps every goroutine). Run under -race.
+func TestReconnectLoopLeavesModelAlone(t *testing.T) {
+	isolatedUsageHome(t)
+	orig := turnBackoffs
+	turnBackoffs = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}
+	defer func() { turnBackoffs = orig }()
+
+	var calls int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls <= 2 {
+			w.WriteHeader(502)
+			_, _ = w.Write([]byte(`{"error":{"message":"bad gateway"}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer server.Close()
+
+	a := &agent.Agent{Cfg: config.Config{CurrentProvider: "t", CurrentModel: "m", MaxTokens: 64,
+		Providers: map[string]config.Provider{"t": {Type: "openai", BaseURL: server.URL + "/v1"}}}, Client: server.Client()}
+	var kinds []string
+	var mu sync.Mutex
+	err := retryTurn(context.Background(), a, "hello", "build", nil,
+		func(string, map[string]any) bool { return true },
+		func(ev agent.Event) { mu.Lock(); kinds = append(kinds, ev.Kind); mu.Unlock() })
+	if err != nil {
+		t.Fatalf("turn should succeed after retries, got %v", err)
+	}
+	n := 0
+	for _, k := range kinds {
+		if k == "reconnecting" {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Fatalf("want 2 reconnecting events, got %d (%v)", n, kinds)
+	}
+}
+
+// Giving up wraps the error so the UI can say how many retries burned tokens.
+func TestRetryExhaustionIsWrappedForTheUI(t *testing.T) {
+	isolatedUsageHome(t)
+	m := newTestModel(100, 40)
+	m.finishTurn(resultMsg{err: &retriesExhausted{err: errors.New("provider returned 503"), retries: 9}})
+	b := m.blocks[len(m.blocks)-1]
+	if b.kind != blockError || !strings.Contains(b.content, "9 time(s)") {
+		t.Fatalf("exhaustion should report the retry count, got %q", b.content)
+	}
+	if m.reconnectFailures != 0 {
+		t.Fatal("reconnect counter must reset when the turn ends")
+	}
 }

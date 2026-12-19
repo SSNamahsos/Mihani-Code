@@ -686,7 +686,7 @@ func (a *Agent) openAIRequestFull(ctx context.Context, p config.Provider, useToo
 // clientUserAgent identifies Mihani Code cleanly instead of Go's default
 // "Go-http-client/1.1", which Cloudflare Browser Integrity Check blocks with
 // Error 1010 and several reverse-proxy WAFs throttle.
-const clientUserAgent = "Mihani-Code/1.6.1"
+const clientUserAgent = "Mihani-Code/1.6.2"
 
 func debugHTTPEnabled() bool {
 	v := strings.TrimSpace(os.Getenv("MIHANI_DEBUG_HTTP"))

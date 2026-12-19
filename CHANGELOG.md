@@ -2,6 +2,14 @@
 
 All notable changes to Mihani Code are documented here.
 
+## v1.6.2
+
+### Fixed
+- **Fixed the crash in a session left running while the connection dropped.** When a request failed and the CLI reconnected, the retry loop ran on a background goroutine and edited the screen state (status line, transcript blocks, scroll position) directly while the UI redrew it every 120ms. Go aborts the whole process on that kind of simultaneous access and prints a wall of goroutines, which is what you saw in the morning. The loop now only sends events, and the UI applies them on its own goroutine. The Go race detector reported this exact race before the change and none of the end-to-end tests report it after.
+
+### Added
+- **Crashes are saved to `~/.mihani/crash.log`.** A fatal Go error cannot be caught, and its dump is lost once the terminal scrolls or closes. It is now also written to that file (capped at 1 MB), so the cause survives the night.
+
 ## v1.6.1
 
 ### Fixed

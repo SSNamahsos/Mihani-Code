@@ -92,8 +92,8 @@ func (m *Model) welcome() string {
 // Update both with every release; a test checks the release against the top of
 // CHANGELOG.md so the card cannot go stale again.
 const (
-	homeNewsRelease = "1.6.1"
-	homeNewsBody    = "Model errors now show what the server said instead of \"weekly quota used up\", /resume lists each conversation once, every folder remembers its last model, and flaky connections retry in the background."
+	homeNewsRelease = "1.6.2"
+	homeNewsBody    = "Fixed a crash that could hit a session left running while the connection dropped and reconnected. Any crash is now saved to ~/.mihani/crash.log."
 )
 
 func (m *Model) homeCard() string {
