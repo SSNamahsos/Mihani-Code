@@ -403,7 +403,7 @@ func New(cfg config.Config, version, resumeID, initialPrompt string) (Model, err
 	// this folder are reachable via /seasons - never auto-restored.
 	resumed := false
 	if resumeID != "" {
-		if record, e := session.Load(resumeID); e == nil && record.Workspace == root {
+		if record, e := session.Load(resumeID); e == nil && session.SameWorkspace(record.Workspace, root) {
 			resumed = m.restore(record)
 		}
 	}
@@ -427,8 +427,12 @@ func New(cfg config.Config, version, resumeID, initialPrompt string) (Model, err
 }
 
 func (m *Model) restore(record session.Record) bool {
-	if record.Workspace != m.root || len(record.History) == 0 {
+	if !session.SameWorkspace(record.Workspace, m.root) || len(record.History) == 0 {
 		return false
+	}
+	// Pick the conversation back up on the model it was using.
+	if m.cfg.UseModel(record.Provider, record.Model) {
+		m.syncAgentCfg()
 	}
 	m.sessionID = firstNonEmptyStr(record.ID, m.sessionID)
 	m.agent.Restore(record.History)
@@ -2219,9 +2223,10 @@ func (m *Model) compactSmartCmd() tea.Cmd {
 // maxTurnAttempts caps the automatic reconnect loop for one turn.
 const maxTurnAttempts = 10
 
-// turnBackoffs waits before each retry: 5s, 10s, 15s, then 30s and beyond
-// (the last value repeats). Overridable in tests.
-var turnBackoffs = []time.Duration{5 * time.Second, 10 * time.Second, 15 * time.Second, 30 * time.Second}
+// turnBackoffs waits before each retry: 2s, 5s, 10s, 20s, then 30s and beyond
+// (the last value repeats). The first retry is quick because most drops heal
+// at once. Overridable in tests.
+var turnBackoffs = []time.Duration{2 * time.Second, 5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second}
 
 // runTurn executes a turn with automatic reconnect. Retriable provider
 // failures (network errors, 5xx/429/408) are retried up to maxTurnAttempts
@@ -2237,6 +2242,7 @@ func (m *Model) runTurnWithImages(ctx context.Context, prompt, modeName string, 
 	a := m.agent
 	before := len(a.History())
 	var lastErr error
+	soft := 0 // consecutive unrecognised failures; capped by agent.SoftRetryLimit
 	for attempt := 1; attempt <= maxTurnAttempts; attempt++ {
 		if attempt > 1 {
 			delay := turnBackoffs[minInt(attempt-2, len(turnBackoffs)-1)]
@@ -2284,6 +2290,17 @@ func (m *Model) runTurnWithImages(ctx context.Context, prompt, modeName string, 
 		if ctx.Err() != nil || !agent.Retriable(lastErr) {
 			m.reconnectFailures = 0
 			return lastErr
+		}
+		if agent.SoftRetry(lastErr) {
+			soft++
+			if soft >= agent.SoftRetryLimit {
+				// Still failing the same unfamiliar way: show the server's own
+				// words instead of a vague "connection dropped" message.
+				m.reconnectFailures = 0
+				return lastErr
+			}
+		} else {
+			soft = 0
 		}
 	}
 	m.lastRetries = maxTurnAttempts - 1
@@ -2744,6 +2761,11 @@ func (m *Model) saveSession() {
 		return
 	}
 	history := m.agent.History()
+	// Nothing was said yet: do not litter /resume with an empty record per launch.
+	if len(history) == 0 {
+		return
+	}
+	session.RememberModel(m.root, m.cfg.CurrentProvider, m.cfg.CurrentModel)
 	title := ""
 	for _, b := range m.blocks {
 		if b.kind == blockUser && strings.TrimSpace(b.content) != "" {

@@ -440,6 +440,29 @@ func (c *Config) SetSelectedModel(providerID, model string) {
 	}
 }
 
+// UseModel switches the active provider and model to a remembered pair (a
+// folder's last model, or a resumed conversation's). It changes nothing and
+// returns false when the pair no longer makes sense: the provider was removed,
+// or the model is gone from that provider's list.
+func (c *Config) UseModel(providerID, model string) bool {
+	if strings.TrimSpace(model) == "" {
+		return false
+	}
+	if replacement, ok := legacyBuiltinIDs[providerID]; ok {
+		providerID = replacement
+	}
+	p, ok := c.Providers[providerID]
+	if !ok {
+		return false
+	}
+	if len(p.Models) > 0 && !containsModel(p.Models, model) {
+		return false
+	}
+	c.CurrentProvider = providerID
+	c.CurrentModel = model
+	return true
+}
+
 func (c Config) Save() error {
 	c.mergeDiskProviders()
 	p := path()

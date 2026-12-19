@@ -88,10 +88,18 @@ func (m *Model) welcome() string {
 	return strings.Join(lines, "\n")
 }
 
+// homeNewsRelease and homeNewsBody are the "what's new" blurb on the home card.
+// Update both with every release; a test checks the release against the top of
+// CHANGELOG.md so the card cannot go stale again.
+const (
+	homeNewsRelease = "1.6.1"
+	homeNewsBody    = "Model errors now show what the server said instead of \"weekly quota used up\", /resume lists each conversation once, every folder remembers its last model, and flaky connections retry in the background."
+)
+
 func (m *Model) homeCard() string {
 	const col = 48
-	newsHead := "New in 1.5"
-	newsBody := "Live /stats dashboard (tokens/sec, prompt cache hit %, TTFT), fixed Windows shell quoting, and a cleaner composer with no ghost characters blocking /."
+	newsHead := "New in " + homeNewsRelease
+	newsBody := homeNewsBody
 	if m.updateReady() {
 		newsHead = m.updateLatest.Tag + " is available"
 		newsBody = "Click Changelog to read what is new and install it."

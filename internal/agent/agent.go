@@ -539,8 +539,8 @@ func (a *Agent) openAIRequestFull(ctx context.Context, p config.Provider, useToo
 			if qerr := quotaFailure(0, msg, a.Cfg.CurrentModel); qerr != nil {
 				return nil, nil, 0, 0, 0, nil, qerr
 			}
-			status := classifyInlineSSEErrorStatus(chunk.Error.Type, fmt.Sprint(chunk.Error.Code), msg)
-			return nil, nil, 0, 0, 0, nil, &providerHTTPError{status: status, message: "provider stream error — " + msg}
+			status, soft := classifyInlineSSEErrorStatus(chunk.Error.Type, fmt.Sprint(chunk.Error.Code), msg)
+			return nil, nil, 0, 0, 0, nil, &providerHTTPError{status: status, message: "provider stream error — " + msg, soft: soft}
 		}
 		// Keep every field the chunk actually carries. Assigning all three at
 		// once let a closing usage chunk that reports only completion tokens
@@ -686,7 +686,7 @@ func (a *Agent) openAIRequestFull(ctx context.Context, p config.Provider, useToo
 // clientUserAgent identifies Mihani Code cleanly instead of Go's default
 // "Go-http-client/1.1", which Cloudflare Browser Integrity Check blocks with
 // Error 1010 and several reverse-proxy WAFs throttle.
-const clientUserAgent = "Mihani-Code/1.6.0"
+const clientUserAgent = "Mihani-Code/1.6.1"
 
 func debugHTTPEnabled() bool {
 	v := strings.TrimSpace(os.Getenv("MIHANI_DEBUG_HTTP"))
@@ -696,24 +696,28 @@ func debugHTTPEnabled() bool {
 // classifyInlineSSEErrorStatus maps an inline SSE {"error":{...}} payload to
 // an HTTP-equivalent status so client/content-filter errors fail fast instead
 // of burning 10 reconnect attempts.
-func classifyInlineSSEErrorStatus(errType, errCode, msg string) int {
+func classifyInlineSSEErrorStatus(errType, errCode, msg string) (status int, soft bool) {
 	combined := strings.ToLower(errType + " " + errCode + " " + msg)
 	switch {
 	case strings.Contains(combined, "rate_limit"), strings.Contains(combined, "too_many_requests"):
-		return http.StatusTooManyRequests
+		return http.StatusTooManyRequests, false
 	case strings.Contains(combined, "overloaded"), strings.Contains(combined, "timeout"),
 		strings.Contains(combined, "server_error"), strings.Contains(combined, "upstream_error"),
 		strings.Contains(combined, "unavailable"):
-		return http.StatusBadGateway
+		return http.StatusBadGateway, false
 	case strings.Contains(combined, "auth"), strings.Contains(combined, "invalid_api_key"),
 		strings.Contains(combined, "unauthorized"):
-		return http.StatusUnauthorized
+		return http.StatusUnauthorized, false
 	case strings.Contains(combined, "content_filter"), strings.Contains(combined, "invalid_request"),
 		strings.Contains(combined, "bad_request"), strings.Contains(combined, "context_length"),
 		strings.Contains(combined, "permission"):
-		return http.StatusBadRequest
+		return http.StatusBadRequest, false
 	default:
-		return http.StatusBadRequest
+		// Unrecognised relay errors (New-API's generic "new_api_error" carries
+		// things like "upstream load saturated, try again later") are far more
+		// often transient than permanent. Retry them in the background a few
+		// times instead of failing the turn on the first one.
+		return http.StatusBadGateway, true
 	}
 }
 
@@ -777,8 +781,8 @@ func (a *Agent) parseOpenAINonStreamResponse(body io.Reader, reqStart time.Time,
 		if qerr := quotaFailure(0, msg, a.Cfg.CurrentModel); qerr != nil {
 			return nil, nil, 0, 0, 0, nil, qerr
 		}
-		status := classifyInlineSSEErrorStatus(payload.Error.Type, fmt.Sprint(payload.Error.Code), msg)
-		return nil, nil, 0, 0, 0, nil, &providerHTTPError{status: status, message: "provider error — " + msg}
+		status, soft := classifyInlineSSEErrorStatus(payload.Error.Type, fmt.Sprint(payload.Error.Code), msg)
+		return nil, nil, 0, 0, 0, nil, &providerHTTPError{status: status, message: "provider error — " + msg, soft: soft}
 	}
 	if len(payload.Choices) == 0 {
 		return nil, nil, 0, 0, 0, nil, errEmptyResponse
@@ -1835,6 +1839,11 @@ type providerHTTPError struct {
 	// droppable names an optional request field the provider rejected, so the
 	// caller can retry the same request without it instead of failing the turn.
 	droppable string
+	// soft marks a failure the CLI could not recognise (an unfamiliar inline
+	// relay error). It is retried in the background, but only a few times: it
+	// may be a transient relay hiccup or a permanent problem, and unlike a
+	// network drop there is no proof that waiting helps.
+	soft bool
 }
 
 func (e *providerHTTPError) Error() string { return e.message }
@@ -2084,6 +2093,18 @@ func DescribeError(err error) string {
 	return "Something went wrong while talking to the model. Please try again."
 }
 
+// SoftRetry reports whether a retriable failure is only a guess at being
+// transient (an unrecognised relay error). The reconnect loop retries these in
+// the background but gives up after SoftRetryLimit attempts in a row, so a
+// permanent error is not retried for minutes.
+func SoftRetry(err error) bool {
+	var httpErr *providerHTTPError
+	return errors.As(err, &httpErr) && httpErr.soft
+}
+
+// SoftRetryLimit is how many failed attempts in a row a soft failure gets.
+const SoftRetryLimit = 4
+
 func Retriable(err error) bool {
 	if err == nil {
 		return false
@@ -2105,7 +2126,7 @@ func Retriable(err error) bool {
 	}
 	var httpErr *providerHTTPError
 	if errors.As(err, &httpErr) {
-		return httpErr.status == 408 || httpErr.status == 429 || httpErr.status >= 500
+		return httpErr.status == 408 || httpErr.status == 425 || httpErr.status == 429 || httpErr.status >= 500
 	}
 	// Unknown errors (e.g. a stray deadline from a hung upstream) are retried.
 	return true

@@ -346,6 +346,7 @@ func (m *Model) selectOverlayItem() tea.Cmd {
 			m.cfg.SetSelectedModel(m.cfg.CurrentProvider, provider.Models[realIdx])
 			_ = m.cfg.Save()
 			m.syncAgentCfg()
+			session.RememberModel(m.root, m.cfg.CurrentProvider, m.cfg.CurrentModel)
 		}
 		m.closeOverlay()
 
@@ -655,13 +656,13 @@ func (m *Model) command(s string) tea.Cmd {
 			m.appendBlock(&block{kind: blockInfo, content: "no saved sessions found"})
 			return nil
 		}
-		// Conversations from this folder first; other workspaces stay out of
-		// the way but are counted so you know they exist.
-		var here, elsewhere []session.Record
+		// Only this folder's conversations, each listed once: empty records and
+		// failed retries of the same first prompt are left out. Other folders
+		// stay out of the way but are counted so you know they exist.
+		here, _ := session.Resumable(m.root)
+		var elsewhere []session.Record
 		for _, r := range records {
-			if r.Workspace == m.root {
-				here = append(here, r)
-			} else {
+			if !session.SameWorkspace(r.Workspace, m.root) && len(r.History) > 0 {
 				elsewhere = append(elsewhere, r)
 			}
 		}
@@ -1423,6 +1424,7 @@ func (m *Model) applyProviderSwitch(name string) {
 	_ = m.cfg.Save()
 	m.syncAgentCfg()
 	m.refreshSpend()
+	session.RememberModel(m.root, m.cfg.CurrentProvider, m.cfg.CurrentModel)
 }
 
 func effectiveIterations(cfg config.Config) int {

@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -62,7 +64,9 @@ func Save(record Record) error {
 			record.CreatedAt = existing.CreatedAt
 			record.Title = firstNonEmpty(record.Title, existing.Title)
 		}
-		record.CreatedAt = time.Now().UTC()
+		if record.CreatedAt.IsZero() {
+			record.CreatedAt = time.Now().UTC()
+		}
 	}
 	record.UpdatedAt = time.Now().UTC()
 	data, err := json.MarshalIndent(record, "", "  ")
@@ -117,18 +121,146 @@ func List() ([]Record, error) {
 	return records, nil
 }
 
-// LatestForWorkspace returns the newest session recorded in the workspace.
+// SameWorkspace reports whether two folder paths are the same folder. Windows
+// paths are case-insensitive, and a terminal may open C:\WINDOWS\system32 one
+// day and C:\Windows\System32 the next.
+func SameWorkspace(a, b string) bool {
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
+// hasAssistantReply reports whether the conversation got any answer at all.
+func hasAssistantReply(history []map[string]any) bool {
+	for _, msg := range history {
+		if role, _ := msg["role"].(string); role == "assistant" {
+			return true
+		}
+	}
+	return false
+}
+
+// Resumable returns the conversations in a folder worth offering in /resume,
+// newest first. It leaves out records with nothing to resume (no history, or a
+// prompt that never got an answer) and collapses repeats: when the same first
+// prompt was sent again after a failed attempt, only the newest, fullest copy
+// is listed instead of one row per attempt.
+func Resumable(workspace string) ([]Record, error) {
+	records, err := List()
+	if err != nil {
+		return nil, err
+	}
+	var out []Record
+	longest := map[string]int{} // title -> history length of the newer kept copy
+	for _, r := range records {
+		if !SameWorkspace(r.Workspace, workspace) || len(r.History) == 0 || !hasAssistantReply(r.History) {
+			continue
+		}
+		if r.Title != "" {
+			if n, seen := longest[r.Title]; seen && n >= len(r.History) {
+				continue // a newer copy of this conversation already covers it
+			}
+			if len(r.History) > longest[r.Title] {
+				longest[r.Title] = len(r.History)
+			}
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+// LatestForWorkspace returns the newest session in the workspace that has a
+// conversation to continue (used by `mihani -c`).
 func LatestForWorkspace(workspace string) (Record, error) {
 	records, err := List()
 	if err != nil {
 		return Record{}, err
 	}
 	for _, r := range records {
-		if r.Workspace == workspace {
+		if SameWorkspace(r.Workspace, workspace) && len(r.History) > 0 {
 			return r, nil
 		}
 	}
 	return Record{}, fmt.Errorf("no previous session for this workspace")
+}
+
+// workspaceModelsPath is kept outside the sessions folder so List never reads
+// it as a conversation.
+func workspaceModelsPath() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".mihani", "workspace_models.json"), nil
+}
+
+type modelChoice struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+}
+
+func workspaceKey(workspace string) string {
+	key := filepath.Clean(workspace)
+	if runtime.GOOS == "windows" {
+		key = strings.ToLower(key)
+	}
+	return key
+}
+
+// RememberModel records the provider and model last used in a folder, so the
+// next launch there starts on the same model.
+func RememberModel(workspace, provider, model string) {
+	if strings.TrimSpace(workspace) == "" || strings.TrimSpace(model) == "" {
+		return
+	}
+	p, err := workspaceModelsPath()
+	if err != nil {
+		return
+	}
+	all := map[string]modelChoice{}
+	if data, err := os.ReadFile(p); err == nil {
+		_ = json.Unmarshal(data, &all)
+	}
+	key := workspaceKey(workspace)
+	if all[key] == (modelChoice{Provider: provider, Model: model}) {
+		return
+	}
+	all[key] = modelChoice{Provider: provider, Model: model}
+	data, err := json.MarshalIndent(all, "", "  ")
+	if err != nil {
+		return
+	}
+	if os.MkdirAll(filepath.Dir(p), 0700) == nil {
+		_ = os.WriteFile(p, data, 0600)
+	}
+}
+
+// RecallModel returns the provider and model last used in a folder. It falls
+// back to the newest saved conversation there, so folders used before this
+// was recorded still remember their model.
+func RecallModel(workspace string) (provider, model string, ok bool) {
+	if p, err := workspaceModelsPath(); err == nil {
+		if data, err := os.ReadFile(p); err == nil {
+			all := map[string]modelChoice{}
+			if json.Unmarshal(data, &all) == nil {
+				if c, found := all[workspaceKey(workspace)]; found && c.Model != "" {
+					return c.Provider, c.Model, true
+				}
+			}
+		}
+	}
+	records, err := List()
+	if err != nil {
+		return "", "", false
+	}
+	for _, r := range records {
+		if SameWorkspace(r.Workspace, workspace) && r.Model != "" {
+			return r.Provider, r.Model, true
+		}
+	}
+	return "", "", false
 }
 
 func firstNonEmpty(values ...string) string {

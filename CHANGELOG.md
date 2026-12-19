@@ -2,6 +2,14 @@
 
 All notable changes to Mihani Code are documented here.
 
+## v1.6.1
+
+### Fixed
+- **The home card no longer announces the previous release.** The "New in ..." blurb was hard-coded to 1.5. It now describes the current release, and a test fails if it drifts from `CHANGELOG.md` or the CLI version.
+- **`/resume` lists each conversation once.** Launching and quitting without chatting used to save an empty record, and re-sending the same first prompt after a failed attempt saved another near-identical one, so the list showed the same conversation several times. Empty and never-answered records are now skipped and superseded retries are collapsed into the newest, fullest copy. Sessions also keep their original creation time on re-save.
+- **Each folder starts on the model you last used there.** The last provider and model are remembered per folder (case-insensitively on Windows, so `C:\WINDOWS\system32` and `C:\Windows\System32` match), including folders you only used before this release. Resuming a conversation switches back to the model it was using. An explicit `-model` / `-provider` still wins, and a model that was removed from its provider is ignored.
+- **Unfamiliar relay errors retry in the background instead of failing instantly.** A relay error the CLI did not recognise (for example a generic `new_api_error` such as "upstream load saturated, try again later") used to end the turn on the first hit. It now reconnects like a network drop, up to 4 attempts in a row, then shows the server's own message. Errors that cannot heal by waiting (auth, content filter, bad request, quota, missing model) still fail at once. HTTP 425 is also retried, and the first reconnect now waits 2s instead of 5s.
+
 ## v1.6.0
 
 ### Fixed

@@ -59,6 +59,7 @@ func RunPrint(cfg config.Config, prompt string, imagePaths ...string) error {
 	// (network drop, 5xx/429/408, empty dropped responses) are retried
 	// with growing backoff so headless runs don't die on one flaky stream.
 	var lastErr error
+	soft := 0
 	before := len(a.History())
 	for attempt := 1; attempt <= maxTurnAttempts; attempt++ {
 		if attempt > 1 {
@@ -133,6 +134,13 @@ func RunPrint(cfg config.Config, prompt string, imagePaths ...string) error {
 		}
 		if ctx.Err() != nil || !agent.Retriable(lastErr) {
 			break
+		}
+		if agent.SoftRetry(lastErr) {
+			if soft++; soft >= agent.SoftRetryLimit {
+				break
+			}
+		} else {
+			soft = 0
 		}
 	}
 	fmt.Println()

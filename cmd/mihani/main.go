@@ -14,7 +14,7 @@ import (
 )
 
 // version is overridden at build time with -ldflags "-X main.version=..."
-var version = "v1.6.0"
+var version = "v1.6.1"
 
 type multiFlag []string
 
@@ -73,6 +73,12 @@ func main() {
 	}
 	if *model != "" {
 		cfg.CurrentModel = *model
+	}
+	// Start each folder on the model last used there, unless this run named one.
+	if *model == "" && *provider == "" {
+		if cwd, err := os.Getwd(); err == nil {
+			applyWorkspaceModel(&cfg, cwd)
+		}
 	}
 	if *yes {
 		cfg.AutoConfirm = true
