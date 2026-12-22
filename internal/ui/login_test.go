@@ -166,13 +166,13 @@ func TestLogoutClearsCredentials(t *testing.T) {
 	isolatedUsageHome(t)
 	m := newTestModel(100, 40)
 	m.cfg = signedInTestCfg()
-	m.quotaKnown = true
-	m.quota = mihaniapi.Quota{Used: 1, Limit: 2}
+	m.creditKnown = true
+	m.credit = mihaniapi.Credit{Balance: 1, Granted: 2}
 	m.command("/logout")
 	if m.cfg.SignedIn() {
 		t.Fatal("logout left a usable key")
 	}
-	if m.quotaKnown {
+	if m.creditKnown {
 		t.Fatal("logout left the usage meter populated")
 	}
 	if m.cfg.BuiltinAccount() != nil {
@@ -180,7 +180,7 @@ func TestLogoutClearsCredentials(t *testing.T) {
 	}
 }
 
-// /usage prints the plan and the weekly bucket, and explains the signed-out
+// /usage prints the plan and the API credit, and explains the signed-out
 // state instead of printing an empty report.
 func TestUsageReport(t *testing.T) {
 	m := newTestModel(100, 40)
@@ -190,17 +190,17 @@ func TestUsageReport(t *testing.T) {
 	}
 
 	m.cfg = signedInTestCfg()
-	m.quota = mihaniapi.Quota{Used: 500000, Limit: 1500000}
-	m.quotaKnown = true
+	m.credit = mihaniapi.Credit{Balance: 3.5, Granted: 5, Spent: 1.5}
+	m.creditKnown = true
 	report := m.usageReport()
-	for _, want := range []string{"test@gmail.com", "Plus", "500K", "1.5M", "33%", config.APIBaseURL} {
+	for _, want := range []string{"test@gmail.com", "Plus", "$3.50 left", "$1.50 used of $5.00", config.APIBaseURL} {
 		if !strings.Contains(report, want) {
 			t.Fatalf("usage report missing %q:\n%s", want, report)
 		}
 	}
 }
 
-// The status bar shows the weekly percentage for a signed-in account and a
+// The status bar shows the credit left for a signed-in account and a
 // sign-in prompt otherwise.
 func TestStatusMeter(t *testing.T) {
 	m := newTestModel(100, 40)
@@ -211,27 +211,27 @@ func TestStatusMeter(t *testing.T) {
 
 	m.cfg = signedInTestCfg()
 	m.planName = "Plus"
-	m.quota = mihaniapi.Quota{Used: 1200000, Limit: 1500000}
-	m.quotaKnown = true
-	if got := m.spendLabel(); !strings.Contains(got, "80%") || !strings.Contains(got, "weekly") {
+	m.credit = mihaniapi.Credit{Balance: 1, Granted: 5, Spent: 4}
+	m.creditKnown = true
+	if got := m.spendLabel(); !strings.Contains(got, "$1.00 credit") {
 		t.Fatalf("meter = %q", got)
 	}
 }
 
-// /settings shows the account and the weekly usage instead of the removed USD
+// /settings shows the account and the API credit instead of the removed USD
 // budget rows.
 func TestSettingsShowsAccountAndUsage(t *testing.T) {
 	m := newTestModel(100, 40)
 	m.cfg = signedInTestCfg()
-	m.quota = mihaniapi.Quota{Used: 300000, Limit: 1500000}
-	m.quotaKnown = true
+	m.credit = mihaniapi.Credit{Balance: 3.5, Granted: 5, Spent: 1.5}
+	m.creditKnown = true
 	items := m.settingsItems()
 	var account, usage string
 	for _, item := range items {
 		switch item.label {
 		case "Mihani account":
 			account = item.detail
-		case "Weekly usage":
+		case "API credit":
 			usage = item.detail
 		case "Daily budget", "Used (24h)":
 			t.Fatalf("the removed %q row is still present", item.label)
@@ -240,7 +240,7 @@ func TestSettingsShowsAccountAndUsage(t *testing.T) {
 	if !strings.Contains(account, "test@gmail.com") || !strings.Contains(account, "Plus") {
 		t.Fatalf("account row = %q", account)
 	}
-	if !strings.Contains(usage, "300K") || !strings.Contains(usage, "1.5M") {
+	if !strings.Contains(usage, "$3.50 left") {
 		t.Fatalf("usage row = %q", usage)
 	}
 }
@@ -365,7 +365,7 @@ func TestSafeCmdRecoversPanics(t *testing.T) {
 	}
 }
 
-// The home screen offers sign-in first when signed out, and shows the weekly
+// The home screen offers sign-in first when signed out, and shows the credit
 // usage once signed in.
 func TestHomeReflectsSignInState(t *testing.T) {
 	m := newTestModel(100, 40)
@@ -375,13 +375,13 @@ func TestHomeReflectsSignInState(t *testing.T) {
 	}
 
 	m.cfg = signedInTestCfg()
-	m.quota = mihaniapi.Quota{Used: 750000, Limit: 1500000}
-	m.quotaKnown = true
+	m.credit = mihaniapi.Credit{Balance: 2.5, Granted: 5, Spent: 2.5}
+	m.creditKnown = true
 	view := stripANSI(m.welcome())
 	if strings.Contains(view, "Sign in to Mihani") {
 		t.Fatalf("signed-in home still offers sign-in:\n%s", view)
 	}
-	if !strings.Contains(view, "50%") {
+	if !strings.Contains(view, "$2.50 credit") {
 		t.Fatalf("signed-in home missing the usage line:\n%s", view)
 	}
 }
@@ -394,8 +394,8 @@ func TestFinishUsageSelfHealsStaleKey(t *testing.T) {
 
 	m.finishUsage(usageDoneMsg{
 		account:     &mihaniapi.Account{Email: "test@gmail.com", Plan: "ultra"},
-		quota:       mihaniapi.Quota{Used: 10000, Limit: 1000000},
-		hasQuota:    true,
+		credit: mihaniapi.Credit{Balance: 4, Granted: 5, Spent: 1},
+		hasCredit:    true,
 		healedKey:   "mc-active-healed-999",
 		healedKeyID: "key-healed-1",
 	})

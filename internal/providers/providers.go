@@ -33,7 +33,7 @@ func DiscoverModels(client *http.Client, baseURL, apiKey string) ([]string, erro
 	if apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
-	req.Header.Set("User-Agent", "Mihani-Code/1.6.2")
+	req.Header.Set("User-Agent", "Mihani-Code/1.7.0")
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err

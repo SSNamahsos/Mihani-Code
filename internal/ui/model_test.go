@@ -1147,7 +1147,7 @@ func TestCustomProviderIsNeverGated(t *testing.T) {
 	if msg := m.budgetBlock(); msg != "" {
 		t.Fatalf("custom provider should never be gated, got %q", msg)
 	}
-	if label := m.spendLabel(); strings.Contains(label, "/") || strings.Contains(label, "weekly") {
+	if label := m.spendLabel(); strings.Contains(label, "/") || strings.Contains(label, "credit") {
 		t.Fatalf("custom providers must show tracked spend, never a quota: %q", label)
 	}
 	if cmd := m.startTurn("hello"); cmd == nil {
@@ -1505,12 +1505,12 @@ func TestUsageEventRecordsSpend(t *testing.T) {
 		t.Fatalf("cached spend not refreshed: %v", m.spend)
 	}
 
-	// The status-bar meter now reports the plan quota rather than a local USD
-	// cap; with a known quota it must show the weekly percentage.
-	m.quota = mihaniapi.Quota{Used: 500000, Limit: 1500000}
-	m.quotaKnown = true
+	// The status-bar meter now reports the site credit rather than a local USD
+	// cap; with a known credit it must show the balance.
+	m.credit = mihaniapi.Credit{Balance: 3.5, Granted: 5, Spent: 1.5}
+	m.creditKnown = true
 	label := m.spendLabel()
-	if !strings.Contains(label, "weekly") {
+	if !strings.Contains(label, "$3.50 credit") {
 		t.Fatalf("quota meter missing: %q", label)
 	}
 }

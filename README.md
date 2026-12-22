@@ -2,7 +2,7 @@
 
 Mihani Code is a terminal AI coding agent. Open it in a project, ask for a change, and it reads, edits, and runs commands in that folder.
 
-Version 1.6 stops model errors from being reported as "weekly quota used up", lists each conversation once in `/resume`, starts every folder on its last-used model and retries flaky connections in the background. Version 1.5 adds a live `/stats` dashboard (tokens per second, prompt cache hit rate, time to first token), on top of subagents with Git worktree isolation, real LSP and an AST repo map (1.4), right-to-left Persian and Arabic input, MCP servers, skills, custom slash commands, Mihani account sign-in with live usage tracking, and an Iran-hardened streaming connection that recovers from dropped requests.
+Version 1.7 shows your dollar API credit in place of the old weekly limit. Version 1.6 stops model errors from being reported as "weekly quota used up", lists each conversation once in `/resume`, starts every folder on its last-used model and retries flaky connections in the background. Version 1.5 adds a live `/stats` dashboard (tokens per second, prompt cache hit rate, time to first token), on top of subagents with Git worktree isolation, real LSP and an AST repo map (1.4), right-to-left Persian and Arabic input, MCP servers, skills, custom slash commands, Mihani account sign-in with live usage tracking, and an Iran-hardened streaming connection that recovers from dropped requests.
 
 ## Install
 
@@ -36,7 +36,7 @@ The first screen is a single card:
 - the name and version
 - a short note about what is new
 - **Sign in to Mihani** when you are signed out, then **New session** (`ctrl+n`), **Resume session**, **Changelog**, and **Quit** (`ctrl+q`)
-- once signed in, your email and the share of this week's quota you have used
+- once signed in, your email and the API credit you have left
 
 Mouse capture is on by default, so those rows are clickable. The prompt sits at the bottom with the current model on the right. `/mouse` turns capture off again if you want the terminal's own text selection.
 
@@ -54,7 +54,7 @@ Mouse capture is on by default, so those rows are clickable. The prompt sits at 
 - Persian and Arabic text, shaped and ordered for the terminal
 - Live fuzzy `@file` picker, `!command` shell passthrough, `#note` project memory in `.mihani.md`, and custom `.mihani/commands/*.md` slash commands
 - Searchable `/models` and `/resume` overlays, smart LLM `/compact` summarization, and `ctrl+o` to expand/collapse tool cards
-- A live weekly usage meter for your Mihani plan
+- A live API credit balance for your Mihani account
 
 ## Signing in
 
@@ -63,11 +63,11 @@ Mihani Code signs in via your browser on [iran.ai.mihani-circle.ir](https://iran
 1. Run `mihani` and type `/login` (or click **Sign in to Mihani** on the home screen).
 2. Mihani opens [iran.ai.mihani-circle.ir](https://iran.ai.mihani-circle.ir) in your browser with a local loopback callback so you can sign in with Google or your account.
 3. You can also paste an API key (`mc-...` from [iran.mihani-circle.ir/ai.html](https://iran.mihani-circle.ir/ai.html)) or a browser `mc_session` token directly into the `/login` prompt (or press `e` for email/password fallback).
-4. Once authorized, Mihani stores your key locally in `~/.mihani/config.json`, loads your account's live model catalogue, and displays your active plan and weekly usage in the status bar. The key never leaves the machine except to call the Mihani API, and it is scrubbed from any tool output.
+4. Once authorized, Mihani stores your key locally in `~/.mihani/config.json`, loads your account's live model catalogue, and displays your active plan and API credit in the status bar. The key never leaves the machine except to call the Mihani API, and it is scrubbed from any tool output.
 
 **Plans.** Plus, Pro and Ultra include API access. A free account gets a clear message telling you that, with the upgrade link — it is not a broken login.
 
-**Usage.** The status bar shows how much of this week's quota you have used (green under 75%, amber from 75%, red from 90%). It refreshes after every turn. `/usage` prints the account, plan, tokens used against the limit, the refill time, and a bar; `/settings` shows a summary. The site refills the quota every week.
+**Usage.** API keys spend a dollar API credit; the site's weekly quotas apply only to its apps and website chat. The status bar shows the credit left (green while under 75% of it is used, amber from 75%, red from 90% or at zero) and refreshes after every turn. `/usage` prints the account, plan, balance, amount used and a bar; `/settings` shows a summary. Buy more by messaging @ssnamahsos on Telegram.
 
 **Signing out.** `/logout` removes the stored key and account from this machine. Any providers you added yourself with `/connect` are untouched.
 

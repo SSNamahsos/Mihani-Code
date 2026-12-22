@@ -30,7 +30,7 @@ func providerErrorFor(t *testing.T, status int, body, model string) error {
 
 func isOwnQuota(err error) bool {
 	var ce *providerCreditError
-	return errors.As(err, &ce) && strings.Contains(ce.message, "weekly quota")
+	return errors.As(err, &ce) && (ce.message == ownQuotaMessage() || ce.message == apiCreditMessage())
 }
 
 // A model error that arrives inside a 200 SSE stream has no HTTP status. It

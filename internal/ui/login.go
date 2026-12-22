@@ -362,18 +362,13 @@ func (m *Model) completePayloadCmd(payload mihaniapi.BrowserCallbackPayload) tea
 			Session:  payload.Session,
 		}
 		var (
-			quota    mihaniapi.Quota
-			hasQuota bool
+			credit    mihaniapi.Credit
+			hasCredit bool
 			apiKey   = strings.TrimSpace(payload.Key)
 		)
-		if payload.Limit > 0 {
-			quota = mihaniapi.Quota{Used: payload.Used, Limit: payload.Limit, ResetAt: payload.ResetAt}
-			hasQuota = true
-		}
-
 		// When a browser session is present, verify it live against
 		// iran.ai.mihani-circle.ir and iran.mihani-circle.ir to get account,
-		// plan, weekly usage, and (if needed) an existing API key.
+		// plan, API credit, and (if needed) an existing API key.
 		if payload.Session != "" {
 			st, err := mihaniapi.StatusAcrossSites(ctx, aiSite, mainSite, payload.Session)
 			if err != nil {
@@ -384,9 +379,9 @@ func (m *Model) completePayloadCmd(payload mihaniapi.BrowserCallbackPayload) tea
 				acct.Email = firstNonEmptyStr(st.Account.Email, acct.Email)
 				acct.Plan = firstNonEmptyStr(st.Account.Plan, acct.Plan)
 				acct.UserID = firstNonEmptyStr(st.Account.ID, acct.UserID)
-				if st.HasQuota {
-					quota = st.Quota
-					hasQuota = true
+				if st.HasCredit {
+					credit = st.Credit
+					hasCredit = true
 				}
 			}
 			if acct.Plan != "" && !config.PlanAllowsAPI(acct.Plan) {
@@ -422,8 +417,8 @@ func (m *Model) completePayloadCmd(payload mihaniapi.BrowserCallbackPayload) tea
 		return loginDoneMsg{
 			account:  acct,
 			key:      apiKey,
-			quota:    quota,
-			hasQuota: hasQuota,
+			credit:    credit,
+			hasCredit: hasCredit,
 			models:   models,
 		}
 	})
@@ -433,8 +428,8 @@ func (m *Model) completePayloadCmd(payload mihaniapi.BrowserCallbackPayload) tea
 type loginDoneMsg struct {
 	account  config.Account
 	key      string
-	quota    mihaniapi.Quota
-	hasQuota bool
+	credit    mihaniapi.Credit
+	hasCredit bool
 	models   []string
 	err      error
 }
@@ -469,11 +464,11 @@ func (m *Model) startLogin() tea.Cmd {
 		if err != nil {
 			return loginDoneMsg{err: err}
 		}
-		var quota mihaniapi.Quota
-		var hasQuota bool
-		if st, sErr := mihaniapi.StatusAcrossSites(ctx, mainSite, aiSite, account.Session); sErr == nil && st.HasQuota {
-			quota = st.Quota
-			hasQuota = true
+		var credit mihaniapi.Credit
+		var hasCredit bool
+		if st, sErr := mihaniapi.StatusAcrossSites(ctx, mainSite, aiSite, account.Session); sErr == nil && st.HasCredit {
+			credit = st.Credit
+			hasCredit = true
 		}
 		models, _ := mihaniapi.Models(ctx, apiURL, key.Key)
 		return loginDoneMsg{
@@ -482,8 +477,8 @@ func (m *Model) startLogin() tea.Cmd {
 				KeyID: key.ID, SignedIn: time.Now(), Session: account.Session,
 			},
 			key:      key.Key,
-			quota:    quota,
-			hasQuota: hasQuota,
+			credit:    credit,
+			hasCredit: hasCredit,
 			models:   models,
 		}
 	})
@@ -535,9 +530,9 @@ func (m *Model) finishLogin(x loginDoneMsg) tea.Cmd {
 		m.cfg.CurrentModel = model
 	}
 	m.syncAgentCfg()
-	if x.hasQuota {
-		m.quota = x.quota
-		m.quotaKnown = true
+	if x.hasCredit {
+		m.credit = x.credit
+		m.creditKnown = true
 	}
 	m.closeLogin()
 
@@ -551,7 +546,7 @@ func (m *Model) finishLogin(x loginDoneMsg) tea.Cmd {
 		modelNote = fmt.Sprintf("\nLoaded %d models for your account (/models to switch).", len(x.models))
 	}
 	m.appendBlock(&block{kind: blockInfo, content: fmt.Sprintf(
-		"signed in as %s%s\nAPI key saved locally (never sent anywhere except the Mihani API).%s\nThe status bar shows your weekly usage; /usage prints the full quota.",
+		"signed in as %s%s\nAPI key saved locally (never sent anywhere except the Mihani API).%s\nThe status bar shows your API credit; /usage prints the details.",
 		who, planNote, modelNote)})
 	m.refreshUsage()
 	m.relayout()
@@ -605,7 +600,7 @@ func (m *Model) browserLoginView() string {
 		Render(m.loginInput.View())
 
 	tip := lipgloss.NewStyle().Foreground(colFaint).Render(
-		"Paste an API key (mc-...) from " + keysPage + "\nor your browser mc_session token to show live plan & weekly usage.")
+		"Paste an API key (mc-...) from " + keysPage + "\nor your browser mc_session token to show live plan & API credit.")
 
 	parts := []string{title, intro, "", waiting, "", fieldLabel, inputBox, tip}
 	if m.loginError != "" {
@@ -694,18 +689,18 @@ func (m *Model) passwordLoginView() string {
 	return lipgloss.Place(m.width, maxInt(1, m.height), lipgloss.Center, lipgloss.Center, box)
 }
 
-// usageDoneMsg carries the refreshed account plan, weekly quota, and any
+// usageDoneMsg carries the refreshed account plan, API credit, and any
 // self-healed API key reconciled against /api/ai/keys.
 type usageDoneMsg struct {
 	account     *mihaniapi.Account
-	quota       mihaniapi.Quota
-	hasQuota    bool
+	credit       mihaniapi.Credit
+	hasCredit    bool
 	healedKey   string
 	healedKeyID string
 	err         error
 }
 
-// refreshUsageCmd pulls the signed-in account's plan and weekly quota across
+// refreshUsageCmd pulls the signed-in account's plan and API credit across
 // iran.ai.mihani-circle.ir and iran.mihani-circle.ir in the background, and
 // verifies that the stored API key matches an active key on /api/ai/keys.
 func (m *Model) refreshUsageCmd() tea.Cmd {
@@ -730,8 +725,8 @@ func (m *Model) refreshUsageCmd() tea.Cmd {
 		acct := st.Account
 		msg := usageDoneMsg{
 			account:  &acct,
-			quota:    st.Quota,
-			hasQuota: st.HasQuota,
+			credit:    st.Credit,
+			hasCredit: st.HasCredit,
 		}
 		// Self-heal a stale or cross-mirror key against the API host's active keys.
 		keyClient := mihaniapi.NewClient(mainSite)
@@ -777,8 +772,10 @@ func (m *Model) finishUsage(x usageDoneMsg) tea.Cmd {
 	if changed {
 		_ = m.cfg.Save()
 	}
-	m.quota = x.quota
-	m.quotaKnown = x.hasQuota || x.quota.Limit > 0 || x.quota.Used > 0
+	// A failed credit lookup keeps the last known balance on screen.
+	if x.hasCredit {
+		m.credit, m.creditKnown = x.credit, true
+	}
 	m.refreshView()
 	return nil
 }
@@ -793,7 +790,7 @@ func (m *Model) refreshUsage() {
 	m.planName = planLabel(a.Plan)
 }
 
-// usageReport renders the full quota and subscription status for /usage.
+// usageReport renders the API credit and subscription status for /usage.
 func (m *Model) usageReport() string {
 	var b strings.Builder
 	a := m.cfg.BuiltinAccount()
@@ -806,7 +803,7 @@ func (m *Model) usageReport() string {
 	}
 	if a == nil {
 		b.WriteString("Mihani API key: active (no browser session attached)\n")
-		b.WriteString("Weekly usage & subscription: run /login and sign in via browser on " + aiSite + " to display live plan & weekly quota.\n")
+		b.WriteString("API credit & subscription: run /login and sign in via browser on " + aiSite + " to display your plan and balance.\n")
 		fmt.Fprintf(&b, "API endpoint: %s\n", apiURL)
 		b.WriteString("Manage account & billing at " + aiSite)
 		return b.String()
@@ -816,41 +813,39 @@ func (m *Model) usageReport() string {
 		planText = planLabel(a.Plan) + " plan"
 	}
 	fmt.Fprintf(&b, "Mihani account: %s · %s\n", firstNonEmptyStr(a.Email, "signed in"), planText)
-	if m.quotaKnown && m.quota.Limit > 0 {
-		pct := m.quota.Percent()
-		fmt.Fprintf(&b, "Weekly usage: %s / %s tokens (%.0f%%)\n", formatCount(m.quota.Used), formatCount(m.quota.Limit), pct)
-		if reset := m.quota.Reset(); !reset.IsZero() {
-			fmt.Fprintf(&b, "Refills: %s (in %s)\n", reset.Local().Format("Mon 15:04"), time.Until(reset).Round(time.Minute))
-		}
-		b.WriteString(usageBar(pct) + "\n")
-	} else if a.Session == "" {
-		b.WriteString("Weekly usage: API key active — attach a browser session via /login on " + aiSite + " to show live quota.\n")
-	} else if m.quotaKnown {
-		b.WriteString("Weekly usage: this plan does not publish a token cap.\n")
-	} else {
-		b.WriteString("Weekly usage: refreshing from " + aiSite + "…\n")
+	switch {
+	case m.creditKnown && m.credit.Granted > 0:
+		fmt.Fprintf(&b, "API credit: %s left · %s used of %s\n",
+			mihaniapi.Money(m.credit.Balance), mihaniapi.Money(m.credit.Spent), mihaniapi.Money(m.credit.Granted))
+		b.WriteString(usageBar(m.credit.Percent()) + "\n")
+	case m.creditKnown:
+		b.WriteString("API credit: none yet — message @ssnamahsos on Telegram to buy some.\n")
+	case a.Session == "":
+		b.WriteString("API credit: API key active — attach a browser session via /login on " + aiSite + " to show the balance.\n")
+	default:
+		b.WriteString("API credit: refreshing from " + aiSite + "…\n")
 	}
 	fmt.Fprintf(&b, "API endpoint: %s\n", apiURL)
 	b.WriteString("Manage account & billing at " + aiSite + " · API keys at " + keysPage)
 	return b.String()
 }
 
-// quotaLabel renders the compact weekly-usage meter for the status bar.
-func (m *Model) quotaLabel() string {
-	if !m.cfg.SignedIn() || !m.quotaKnown || m.quota.Limit <= 0 {
+// creditLabel renders the compact API-credit balance for the status bar.
+func (m *Model) creditLabel() string {
+	if !m.cfg.SignedIn() || !m.creditKnown {
 		return ""
 	}
-	pct := m.quota.Percent()
+	pct := m.credit.Percent()
 	style := lipgloss.NewStyle()
 	switch {
-	case pct >= 90:
+	case m.credit.Balance <= 0 || pct >= 90:
 		style = style.Foreground(colRed).Bold(true)
 	case pct >= 75:
 		style = style.Foreground(colAmber)
 	default:
 		style = style.Foreground(colGreen)
 	}
-	return style.Render(fmt.Sprintf("%.0f%% weekly", pct))
+	return style.Render(mihaniapi.Money(m.credit.Balance) + " credit")
 }
 
 // usageBar is a ten-cell bar for the usage report.

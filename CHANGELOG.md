@@ -2,6 +2,14 @@
 
 All notable changes to Mihani Code are documented here.
 
+## v1.7.0
+
+### Changed
+- **Usage is now your dollar API credit, not the weekly limit.** The site moved API keys, including Mihani Code, to a dollar credit; the weekly quotas cover only the apps and website chat. The status bar and home card show the credit left (for example `$3.50 credit`), and `/usage` and `/settings` show the balance, the amount used and the total.
+
+### Fixed
+- **Running out of credit no longer reports a weekly quota.** `api_credit_exhausted` and a bare 402 about credit now say the API credit is used up and how to buy more, with no Saturday refill.
+
 ## v1.6.2
 
 ### Fixed

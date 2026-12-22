@@ -113,7 +113,7 @@ var commands = []commandItem{
 	{name: "/mihani", description: "Toggle Mihani Mode - tools run without asking (Shift+Tab)"},
 	{name: "/login", description: "Sign in to your Mihani account (Plus or higher)"},
 	{name: "/logout", description: "Sign out of the Mihani provider"},
-	{name: "/usage", description: "Show Mihani plan and weekly usage"},
+	{name: "/usage", description: "Show Mihani plan and API credit"},
 	{name: "/providers", description: "Show configured AI providers"},
 	{name: "/models", description: "Show models for the active provider"},
 	{name: "/refresh", description: "Re-fetch model lists for custom providers"},
@@ -270,8 +270,8 @@ type Model struct {
 	browserAuth      *mihaniapi.BrowserAuthServer
 	planEmail        string
 	planName         string
-	quota            mihaniapi.Quota
-	quotaKnown       bool
+	credit            mihaniapi.Credit
+	creditKnown       bool
 
 	keyEditOpen   bool
 	keyEditTarget string
@@ -714,7 +714,7 @@ func Run(cfg config.Config, version, resumeID, initialPrompt string) error {
 }
 
 func (m *Model) Init() tea.Cmd {
-	// The update check, weekly usage fetch, and live account model refresh are
+	// The update check, API credit fetch, and live account model refresh are
 	// independent background requests so startup stays instant.
 	cmds := []tea.Cmd{m.checkUpdateCmd(), m.refreshUsageCmd()}
 	if m.cfg.SignedIn() {
@@ -1548,7 +1548,7 @@ func (m *Model) keyKindOf() string {
 }
 
 // refreshSpend re-reads the rolling 24h totals for the active provider (used
-// only by user-added providers; the Mihani quota comes from the site).
+// only by user-added providers; the Mihani credit comes from the site).
 func (m *Model) refreshSpend() {
 	m.spend = usage.WindowSumFor(m.cfg.CurrentProvider, "")
 	m.personalSpend = usage.WindowSumFor(m.cfg.CurrentProvider, usage.Personal)
@@ -2355,7 +2355,7 @@ func (m *Model) finishTurn(x resultMsg) tea.Cmd {
 		m.queued = ""
 		return m.submit(queued)
 	}
-	// Refresh the weekly usage meter after every turn on the Mihani provider,
+	// Refresh the API credit meter after every turn on the Mihani provider,
 	// so the number in the status bar tracks what the site actually billed.
 	if m.cfg.IsBuiltinProvider(m.cfg.CurrentProvider) && m.cfg.SignedIn() {
 		return m.refreshUsageCmd()

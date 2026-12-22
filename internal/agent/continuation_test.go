@@ -40,7 +40,7 @@ func TestCreditExhaustionNotRetriable(t *testing.T) {
 	}
 	// The 402-with-credits wording is the user's own allowance: the fix is
 	// /usage (the numbers) or the upgrade page, not another model.
-	for _, want := range []string{"/usage", "/ai.html", "refills every Saturday"} {
+	for _, want := range []string{"/usage", "/ai.html", "API credit"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("own-quota error should point at %s, got: %v", want, err)
 		}

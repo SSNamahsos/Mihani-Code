@@ -92,8 +92,8 @@ func (m *Model) welcome() string {
 // Update both with every release; a test checks the release against the top of
 // CHANGELOG.md so the card cannot go stale again.
 const (
-	homeNewsRelease = "1.6.2"
-	homeNewsBody    = "Fixed a crash that could hit a session left running while the connection dropped and reconnected. Any crash is now saved to ~/.mihani/crash.log."
+	homeNewsRelease = "1.7.0"
+	homeNewsBody    = "Mihani Code now shows your dollar API credit, which is what API keys spend, in place of the old weekly limit."
 )
 
 func (m *Model) homeCard() string {
@@ -147,7 +147,7 @@ func (m *Model) homeCard() string {
 				parts = append(parts, planLabel(a.Plan))
 			}
 		}
-		if label := m.quotaLabel(); label != "" {
+		if label := m.creditLabel(); label != "" {
 			parts = append(parts, stripANSI(label))
 		}
 		if len(parts) > 0 {

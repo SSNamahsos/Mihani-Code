@@ -53,45 +53,35 @@ func TestBrowserAuthLoopbackCallbackAndStateCheck(t *testing.T) {
 	}
 }
 
-func TestMeParsesEmbeddedCreditsAndStatusAcrossSites(t *testing.T) {
-	reset := time.Now().Add(72 * time.Hour).UnixMilli()
-	aiSite := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/auth/me":
-			c, err := r.Cookie("mc_session")
-			if err != nil || c.Value != "sess-xyz" {
-				_, _ = w.Write([]byte(`{"user":null}`))
-				return
+// The weekly buckets the site still embeds are ignored: the CLI reads only the
+// dollar API credit, and takes it from whichever mirror reports it.
+func TestStatusAcrossSitesReadsAPICredit(t *testing.T) {
+	handler := func(withCredit bool) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.URL.Path == "/api/auth/me":
+				_, _ = w.Write([]byte(`{"user":{"email":"ali@gmail.com","plan":"pro","id":99,"credits":{"monthly":{"used":450000,"limit":3000000}}}}`))
+			case r.URL.Path == "/api/ai/credits" && withCredit:
+				_, _ = w.Write([]byte(`{"credits":{"monthly":{"used":1,"limit":2}},"apiCredit":{"balance":7.5,"granted":10,"spent":2.5}}`))
+			default:
+				w.WriteHeader(http.StatusNotFound)
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"user": map[string]any{
-					"email": "ali@gmail.com",
-					"plan":  "pro",
-					"id":    99,
-					"credits": map[string]any{
-						"monthly": map[string]any{
-							"used":    450000,
-							"limit":   3000000,
-							"resetAt": reset,
-						},
-					},
-				},
-			})
-		default:
-			w.WriteHeader(http.StatusNotFound)
 		}
-	}))
-	defer aiSite.Close()
+	}
+	ai := httptest.NewServer(handler(false))
+	defer ai.Close()
+	main := httptest.NewServer(handler(true))
+	defer main.Close()
 
-	st, err := StatusAcrossSites(context.Background(), aiSite.URL, "", "sess-xyz")
+	st, err := StatusAcrossSites(context.Background(), ai.URL, main.URL, "sess-xyz")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if st.Account.Email != "ali@gmail.com" || st.Account.Plan != "pro" {
 		t.Fatalf("unexpected account: %+v", st.Account)
 	}
-	if !st.HasQuota || st.Quota.Used != 450000 || st.Quota.Limit != 3000000 {
-		t.Fatalf("embedded credits not parsed: %+v", st)
+	if !st.HasCredit || st.Credit != (Credit{Balance: 7.5, Granted: 10, Spent: 2.5}) {
+		t.Fatalf("API credit not read: %+v", st)
 	}
 }
 

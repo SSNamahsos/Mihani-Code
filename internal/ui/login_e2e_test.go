@@ -13,7 +13,7 @@ import (
 
 // mihaniSiteStub is a minimal stand-in for the Mihani site: login sets a
 // session cookie, /api/auth/me reports the account, /api/ai/keys reuses an
-// existing key, and /api/ai/credits reports the weekly bucket.
+// existing key, and /api/ai/credits reports the API credit.
 func mihaniSiteStub(t *testing.T, plan string) *httptest.Server {
 	t.Helper()
 	const session = "sess-e2e"
@@ -57,9 +57,8 @@ func mihaniSiteStub(t *testing.T, plan string) *httptest.Server {
 			_, _ = w.Write([]byte(`{"error":"login_required"}`))
 			return
 		}
-		reset := time.Now().Add(48 * time.Hour).UnixMilli()
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"credits": map[string]any{"monthly": map[string]any{"used": 300000, "limit": 1500000, "resetAt": reset}},
+			"apiCredit": map[string]any{"balance": 3.5, "granted": 5, "spent": 1.5},
 		})
 	})
 	mux.HandleFunc("/api/v1/models", func(w http.ResponseWriter, r *http.Request) {
@@ -73,7 +72,7 @@ func mihaniSiteStub(t *testing.T, plan string) *httptest.Server {
 // The whole browser sign-in flow driven through the real program:
 // /login opens the browser auth URL on iran.ai.mihani-circle.ir with a local
 // loopback callback; once the callback arrives with the session, the CLI
-// fetches plan, weekly usage, API key, and live account models automatically.
+// fetches plan, API credit, API key, and live account models automatically.
 func TestE2ELoginFlow(t *testing.T) {
 	site := mihaniSiteStub(t, "plus")
 	oldSite, oldAI, oldAPI := siteBaseURL, aiSiteBaseURL, apiBaseURL
@@ -134,14 +133,14 @@ func TestE2ELoginFlow(t *testing.T) {
 	})
 	d.waitForState("turn gated off", func(p probeResult) bool { return !p.busy })
 
-	// The status bar/usage must reflect the site's quota and plan.
+	// The status bar/usage must reflect the site's API credit and plan.
 	d.waitFor("usage meter", func(s string) bool {
 		plain := stripANSI(s)
-		return strings.Contains(plain, "20%") && strings.Contains(plain, "Plus")
+		return strings.Contains(plain, "$3.50") && strings.Contains(plain, "Plus")
 	})
 	d.requireNotEmpty("after login")
 
-	// /usage prints the account, plan and quota.
+	// /usage prints the account, plan and balance.
 	d.send("/usage")
 	time.Sleep(150 * time.Millisecond)
 	d.send("\r")

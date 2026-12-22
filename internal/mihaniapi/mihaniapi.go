@@ -1,6 +1,6 @@
 // Package mihaniapi talks to the Mihani site (Mihani Circle) for everything
 // that is not a chat completion: signing in, creating the user's API key,
-// reading their plan and their weekly usage, and listing the live model
+// reading their plan and their API credit, and listing the live model
 // catalogue.
 //
 // The site exposes two surfaces and they authenticate differently:
@@ -58,12 +58,10 @@ func NewClient(baseURL string) *Client {
 
 // Account is the signed-in user as the site describes them.
 type Account struct {
-	Email    string `json:"email"`
-	Plan     string `json:"plan"`
-	ID       string `json:"id"`
-	Session  string `json:"-"` // mc_session cookie captured after sign-in
-	Quota    Quota  `json:"-"` // populated when /api/auth/me embeds credits.monthly
-	HasQuota bool   `json:"-"`
+	Email   string `json:"email"`
+	Plan    string `json:"plan"`
+	ID      string `json:"id"`
+	Session string `json:"-"` // mc_session cookie captured after sign-in
 }
 
 // APIKey is one key from /api/ai/keys.
@@ -90,41 +88,37 @@ type Plan struct {
 	WeeklyTokens int    `json:"weeklyTokens"`
 }
 
-// Quota is the weekly usage bucket from /api/ai/credits.
-type Quota struct {
-	Used    int   `json:"used"`
-	Limit   int   `json:"limit"`
-	ResetAt int64 `json:"resetAt"` // unix milliseconds
+// Credit is the dollar API credit from /api/ai/credits. API keys, and so this
+// CLI, spend only this; the site's weekly quotas cover its apps and web chat.
+type Credit struct {
+	Balance float64 `json:"balance"` // dollars left
+	Granted float64 `json:"granted"` // dollars ever added
+	Spent   float64 `json:"spent"`   // dollars used
 }
 
-// Percent returns used/limit as 0-100, or 0 when no limit is reported.
-func (q Quota) Percent() float64 {
-	if q.Limit <= 0 {
+// Percent returns spent/granted as 0-100, or 0 when nothing was granted.
+func (c Credit) Percent() float64 {
+	if c.Granted <= 0 {
 		return 0
 	}
-	pct := float64(q.Used) / float64(q.Limit) * 100
-	if pct < 0 {
-		return 0
-	}
-	if pct > 100 {
-		return 100
-	}
-	return pct
+	return min(100, max(0, c.Spent/c.Granted*100))
 }
 
-// Reset returns when the quota refills, or the zero time when unknown.
-func (q Quota) Reset() time.Time {
-	if q.ResetAt <= 0 {
-		return time.Time{}
+// Money formats a dollar amount the way the site does: cents, with four
+// decimals for a non-zero amount under one cent.
+func Money(v float64) string {
+	v = max(0, v)
+	if v > 0 && v < 0.01 {
+		return fmt.Sprintf("$%.4f", v)
 	}
-	return time.UnixMilli(q.ResetAt)
+	return fmt.Sprintf("$%.2f", v)
 }
 
 // Status is everything the CLI needs to describe the signed-in state.
 type Status struct {
-	Account  Account
-	Quota    Quota
-	HasQuota bool
+	Account   Account
+	Credit    Credit
+	HasCredit bool
 }
 
 // apiError is the site's error envelope, with a plain-language fallback.
@@ -180,7 +174,7 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 		return err
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "Mihani-Code/1.6.2")
+	req.Header.Set("User-Agent", "Mihani-Code/1.7.0")
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -273,21 +267,13 @@ func parseError(status int, data []byte) error {
 }
 
 // Me returns the signed-in account, or nil when the session is not valid.
-// It also captures credits.monthly when the site embeds usage in /api/auth/me
-// (as iran.ai.mihani-circle.ir does).
 func (c *Client) Me(ctx context.Context) (*Account, error) {
 	var payload struct {
 		User *struct {
-			Email   string `json:"email"`
-			Plan    string `json:"plan"`
-			ID      any    `json:"id"`
-			Credits *struct {
-				Monthly Quota `json:"monthly"`
-			} `json:"credits"`
+			Email string `json:"email"`
+			Plan  string `json:"plan"`
+			ID    any    `json:"id"`
 		} `json:"user"`
-		Credits *struct {
-			Monthly Quota `json:"monthly"`
-		} `json:"credits"`
 	}
 	if err := c.do(ctx, http.MethodGet, "/api/auth/me", nil, &payload); err != nil {
 		return nil, err
@@ -299,13 +285,6 @@ func (c *Client) Me(ctx context.Context) (*Account, error) {
 		Email: payload.User.Email,
 		Plan:  strings.ToLower(payload.User.Plan),
 		ID:    fmt.Sprint(payload.User.ID),
-	}
-	if payload.User.Credits != nil && payload.User.Credits.Monthly.Limit > 0 {
-		acct.Quota = payload.User.Credits.Monthly
-		acct.HasQuota = true
-	} else if payload.Credits != nil && payload.Credits.Monthly.Limit > 0 {
-		acct.Quota = payload.Credits.Monthly
-		acct.HasQuota = true
 	}
 	return acct, nil
 }
@@ -458,27 +437,18 @@ func (c *Client) EnsureKey(ctx context.Context) (APIKey, error) {
 	return c.CreateKey(ctx, "Mihani Code CLI")
 }
 
-// Credits returns the weekly usage bucket for the signed-in account.
-// It checks /api/ai/credits first and falls back to /api/auth/me (used by
-// iran.ai.mihani-circle.ir, where credits are embedded inside user.credits).
-func (c *Client) Credits(ctx context.Context) (Quota, error) {
+// Credits returns the dollar API credit of the signed-in account.
+func (c *Client) Credits(ctx context.Context) (Credit, error) {
 	var payload struct {
-		Credits struct {
-			Monthly Quota `json:"monthly"`
-		} `json:"credits"`
+		APICredit *Credit `json:"apiCredit"`
 	}
-	err := c.do(ctx, http.MethodGet, "/api/ai/credits", nil, &payload)
-	if err == nil && (payload.Credits.Monthly.Limit > 0 || payload.Credits.Monthly.Used > 0) {
-		return payload.Credits.Monthly, nil
+	if err := c.do(ctx, http.MethodGet, "/api/ai/credits", nil, &payload); err != nil {
+		return Credit{}, err
 	}
-	// Fallback: iran.ai.mihani-circle.ir exposes user.credits.monthly on /api/auth/me.
-	if acct, meErr := c.Me(ctx); meErr == nil && acct != nil && acct.HasQuota {
-		return acct.Quota, nil
+	if payload.APICredit == nil {
+		return Credit{}, errors.New("the site did not report an API credit balance")
 	}
-	if err != nil {
-		return Quota{}, err
-	}
-	return payload.Credits.Monthly, nil
+	return *payload.APICredit, nil
 }
 
 // Plans lists the site's plan catalogue (public endpoint).
@@ -492,8 +462,8 @@ func (c *Client) Plans(ctx context.Context) ([]Plan, error) {
 	return payload.Plans, nil
 }
 
-// Status gathers the account and usage. It checks the embedded credits in
-// /api/auth/me first, then /api/ai/credits if needed.
+// Status gathers the account and its API credit. A failed credit lookup still
+// returns the account.
 func (c *Client) Status(ctx context.Context) (Status, error) {
 	account, err := c.Me(ctx)
 	if err != nil {
@@ -502,19 +472,16 @@ func (c *Client) Status(ctx context.Context) (Status, error) {
 	if account == nil {
 		return Status{}, &apiError{Status: 401, Code: "login_required", Message: "not signed in — run /login"}
 	}
-	st := Status{Account: *account, Quota: account.Quota, HasQuota: account.HasQuota}
-	if !st.HasQuota {
-		if quota, qErr := c.Credits(ctx); qErr == nil {
-			st.Quota = quota
-			st.HasQuota = quota.Limit > 0
-		}
+	st := Status{Account: *account}
+	if credit, cErr := c.Credits(ctx); cErr == nil {
+		st.Credit, st.HasCredit = credit, true
 	}
 	return st, nil
 }
 
 // StatusAcrossSites checks the AI web app (iran.ai.mihani-circle.ir) and the
 // main site (iran.mihani-circle.ir) with the same session cookie so account
-// plan and weekly usage are retrieved reliably regardless of which host serves
+// plan and API credit are retrieved reliably regardless of which host serves
 // /api/auth/me vs /api/ai/credits.
 func StatusAcrossSites(ctx context.Context, primarySite, fallbackSite, session string) (Status, error) {
 	if strings.TrimSpace(session) == "" {
@@ -553,12 +520,11 @@ func StatusAcrossSites(ctx context.Context, primarySite, fallbackSite, session s
 			if best.Account.ID == "" {
 				best.Account.ID = st.Account.ID
 			}
-			if !best.HasQuota && st.HasQuota {
-				best.Quota = st.Quota
-				best.HasQuota = true
+			if !best.HasCredit && st.HasCredit {
+				best.Credit, best.HasCredit = st.Credit, true
 			}
 		}
-		if hasAcct && best.HasQuota {
+		if hasAcct && best.HasCredit {
 			break
 		}
 	}
@@ -584,7 +550,7 @@ func Models(ctx context.Context, apiBase, apiKey string) ([]string, error) {
 	if apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
-	req.Header.Set("User-Agent", "Mihani-Code/1.6.2")
+	req.Header.Set("User-Agent", "Mihani-Code/1.7.0")
 	client := &http.Client{Timeout: 30 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {

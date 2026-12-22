@@ -430,7 +430,7 @@ func (m *Model) selectOverlayItem() tea.Cmd {
 					return nil
 				}
 				return m.openLogin()
-			case label == "Weekly usage":
+			case label == "API credit":
 				m.closeOverlay()
 				m.appendBlock(&block{kind: blockInfo, content: m.usageReport()})
 				if m.cfg.SignedIn() {
@@ -746,8 +746,8 @@ func (m *Model) command(s string) tea.Cmd {
 			return nil
 		}
 		m.syncAgentCfg()
-		m.quotaKnown = false
-		m.quota = mihaniapi.Quota{}
+		m.creditKnown = false
+		m.credit = mihaniapi.Credit{}
 		m.planEmail, m.planName = "", ""
 		m.appendBlock(&block{kind: blockInfo, content: "signed out — the stored API key was removed from this machine. Run /login to authorize again."})
 		m.relayout()
@@ -1276,14 +1276,9 @@ func (m *Model) settingsItems() []overlayItem {
 	} else if signedIn {
 		mihaniAccount = account.Email + " · " + planLabel(account.Plan) + " plan  (/logout to switch)"
 		switch {
-		case m.quotaKnown && m.quota.Limit > 0:
-			usageLine = fmt.Sprintf("%s / %s tokens this week (%.0f%%)",
-				formatCount(m.quota.Used), formatCount(m.quota.Limit), m.quota.Percent())
-			if reset := m.quota.Reset(); !reset.IsZero() {
-				usageLine += " · refills in " + time.Until(reset).Round(time.Minute).String()
-			}
-		case m.quotaKnown:
-			usageLine = "this plan does not publish a token cap"
+		case m.creditKnown:
+			usageLine = fmt.Sprintf("%s left · %s used of %s", mihaniapi.Money(m.credit.Balance),
+				mihaniapi.Money(m.credit.Spent), mihaniapi.Money(m.credit.Granted))
 		default:
 			usageLine = "not fetched yet - run /usage"
 		}
@@ -1302,7 +1297,7 @@ func (m *Model) settingsItems() []overlayItem {
 		{label: "Plain UI (ASCII)", detail: plain + "  (enter toggles)"},
 		{label: "Mihani server", detail: serverDesc},
 		{label: "Mihani account", detail: mihaniAccount},
-		{label: "Weekly usage", detail: usageLine},
+		{label: "API credit", detail: usageLine},
 	}
 	items = append(items,
 		overlayItem{label: "Max iterations", detail: fmt.Sprintf("%d tool loops per turn  (enter to change)", effectiveIterations(m.cfg))},

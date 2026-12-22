@@ -8,13 +8,12 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 )
 
 // siteStub mimics the real Mihani site's contract as observed live:
 // POST /api/auth/login sets an mc_session cookie, /api/auth/me reports the
 // account, /api/ai/keys lists and creates keys, /api/ai/credits reports the
-// weekly bucket, and /api/v1/models lists the catalogue.
+// API credit, and /api/v1/models lists the catalogue.
 func siteStub(t *testing.T, plan string) (*httptest.Server, *int) {
 	t.Helper()
 	keyCreates := 0
@@ -63,11 +62,8 @@ func siteStub(t *testing.T, plan string) (*httptest.Server, *int) {
 			_, _ = w.Write([]byte(`{"error":"login_required"}`))
 			return
 		}
-		reset := time.Now().Add(96 * time.Hour).UnixMilli()
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"credits": map[string]any{"monthly": map[string]any{
-				"used": 500000, "limit": 1500000, "resetAt": reset,
-			}},
+			"apiCredit": map[string]any{"balance": 3.5, "granted": 5, "spent": 1.5},
 		})
 	})
 	mux.HandleFunc("/api/billing", func(w http.ResponseWriter, r *http.Request) {
@@ -154,24 +150,18 @@ func TestEnsureKeyCreatesWhenMissing(t *testing.T) {
 	}
 }
 
-func TestCreditsReadsWeeklyBucket(t *testing.T) {
+func TestCreditsReadsAPICredit(t *testing.T) {
 	srv, _ := siteStub(t, "plus")
 	c := NewClient(srv.URL)
 	if _, err := c.SignIn(context.Background(), "user@gmail.com", "secret123"); err != nil {
 		t.Fatal(err)
 	}
-	quota, err := c.Credits(context.Background())
+	credit, err := c.Credits(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if quota.Used != 500000 || quota.Limit != 1500000 {
-		t.Fatalf("quota = %+v", quota)
-	}
-	if pct := quota.Percent(); pct < 33 || pct > 34 {
-		t.Fatalf("percent = %.1f, want ~33.3", pct)
-	}
-	if quota.Reset().IsZero() {
-		t.Fatal("reset time was not parsed")
+	if credit != (Credit{Balance: 3.5, Granted: 5, Spent: 1.5}) || credit.Percent() != 30 {
+		t.Fatalf("credit = %+v (%.1f%%)", credit, credit.Percent())
 	}
 }
 
@@ -186,12 +176,12 @@ func TestUseSessionRestoresCreditsAccess(t *testing.T) {
 
 	second := NewClient(srv.URL)
 	second.UseSession(session)
-	quota, err := second.Credits(context.Background())
+	credit, err := second.Credits(context.Background())
 	if err != nil {
 		t.Fatalf("stored session should work: %v", err)
 	}
-	if quota.Limit != 1500000 {
-		t.Fatalf("quota = %+v", quota)
+	if credit.Balance != 3.5 {
+		t.Fatalf("credit = %+v", credit)
 	}
 }
 
@@ -272,14 +262,16 @@ func TestNetworkErrorIsReadable(t *testing.T) {
 	}
 }
 
-func TestQuotaPercentClamps(t *testing.T) {
-	if got := (Quota{Used: 999, Limit: 0}).Percent(); got != 0 {
-		t.Fatalf("no limit should read as 0, got %v", got)
+func TestCreditPercentAndMoney(t *testing.T) {
+	if got := (Credit{Spent: 3}).Percent(); got != 0 {
+		t.Fatalf("nothing granted should read as 0, got %v", got)
 	}
-	if got := (Quota{Used: 200, Limit: 100}).Percent(); got != 100 {
-		t.Fatalf("over-quota should clamp to 100, got %v", got)
+	if got := (Credit{Granted: 5, Spent: 9}).Percent(); got != 100 {
+		t.Fatalf("overspend should clamp to 100, got %v", got)
 	}
-	if got := (Quota{Used: -5, Limit: 100}).Percent(); got != 0 {
-		t.Fatalf("negative usage should clamp to 0, got %v", got)
+	for v, want := range map[float64]string{-1: "$0.00", 0: "$0.00", 0.0042: "$0.0042", 12.5: "$12.50"} {
+		if got := Money(v); got != want {
+			t.Fatalf("Money(%v) = %q, want %q", v, got, want)
+		}
 	}
 }

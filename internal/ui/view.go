@@ -402,7 +402,7 @@ func (m *Model) statusRow() string {
 }
 
 // spendLabel renders the live usage meter for the status bar. For the Mihani
-// provider it shows the plan's weekly quota, refreshed from the site after
+// provider it shows the dollar API credit left, refreshed from the site after
 // each turn; user-added providers show their locally tracked spend.
 func (m *Model) spendLabel() string {
 	if m.cfg.IsBuiltinProvider(m.cfg.CurrentProvider) {
@@ -415,7 +415,7 @@ func (m *Model) spendLabel() string {
 				plan = planLabel(a.Plan)
 			}
 		}
-		if label := m.quotaLabel(); label != "" {
+		if label := m.creditLabel(); label != "" {
 			if plan != "" {
 				return lipgloss.NewStyle().Foreground(colDim).Render(plan) + " · " + label
 			}

@@ -686,7 +686,7 @@ func (a *Agent) openAIRequestFull(ctx context.Context, p config.Provider, useToo
 // clientUserAgent identifies Mihani Code cleanly instead of Go's default
 // "Go-http-client/1.1", which Cloudflare Browser Integrity Check blocks with
 // Error 1010 and several reverse-proxy WAFs throttle.
-const clientUserAgent = "Mihani-Code/1.6.2"
+const clientUserAgent = "Mihani-Code/1.7.0"
 
 func debugHTTPEnabled() bool {
 	v := strings.TrimSpace(os.Getenv("MIHANI_DEBUG_HTTP"))
@@ -1964,7 +1964,10 @@ var (
 //     and report it if it persists.
 //
 // Both must fail fast — retrying either burns time on a deterministic denial.
-var ownQuotaMarkers = []string{"credits_exhausted", "device_credits_exhausted", "weekly quota", "insufficient credits"}
+// API keys spend dollar credit (api_credit_exhausted). The weekly codes belong
+// to the site's apps and chat, but are still honoured if the API sends them.
+var apiCreditMarkers = []string{"api_credit_exhausted", "insufficient credits"}
+var weeklyQuotaMarkers = []string{"credits_exhausted", "device_credits_exhausted", "weekly quota"}
 
 // upstreamQuotaWords appear inside relay failures. Chinese is included because
 // the New-API family relays answer in it.
@@ -2020,7 +2023,7 @@ func looksLikeModelRefusal(body string) bool {
 // an error must never be promoted to a quota failure by status alone.
 func looksLikeOwnQuotaExhausted(status int, body string) bool {
 	lower := strings.ToLower(body)
-	if containsAny(lower, ownQuotaMarkers) {
+	if containsAny(lower, apiCreditMarkers) || containsAny(lower, weeklyQuotaMarkers) {
 		return true
 	}
 	return status == 402 && !looksLikeUpstreamFailure(body) && !looksLikeModelRefusal(body) &&
@@ -2182,14 +2185,16 @@ func providerError(resp *http.Response, currentModel string) error {
 // the server's own wording, never as the user's quota.
 func quotaFailure(status int, body, model string) error {
 	switch {
-	case containsAny(strings.ToLower(body), ownQuotaMarkers):
+	case containsAny(strings.ToLower(body), apiCreditMarkers):
+		return &providerCreditError{status: status, message: apiCreditMessage()}
+	case containsAny(strings.ToLower(body), weeklyQuotaMarkers):
 		return &providerCreditError{status: status, message: ownQuotaMessage()}
 	case looksLikeChannelQuotaExhausted(status, body):
 		return &providerCreditError{status: status, message: channelQuotaMessage(model)}
 	case looksLikeModelRefusal(body):
 		return &providerModelError{message: modelRefusalMessage(model, body)}
 	case looksLikeOwnQuotaExhausted(status, body):
-		return &providerCreditError{status: status, message: ownQuotaMessage()}
+		return &providerCreditError{status: status, message: apiCreditMessage()}
 	}
 	return nil
 }
@@ -2213,6 +2218,12 @@ func modelRefusalMessage(model, body string) string {
 	}
 	return "The server refused the model \"" + model + "\": " + clip(reason, 240) +
 		". This is about the model, not your usage — pick another one with /models (or /providers)."
+}
+
+// apiCreditMessage: the dollar credit that API keys spend is gone.
+func apiCreditMessage() string {
+	return "Your Mihani API credit is used up — /usage shows the balance. To buy more, message @ssnamahsos on Telegram " +
+		"(" + config.SiteBaseURL + "/ai.html). Nothing further was charged."
 }
 
 // ownQuotaMessage: the user's weekly allowance is spent. They can wait or pay.
