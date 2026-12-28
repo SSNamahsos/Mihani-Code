@@ -174,7 +174,7 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 		return err
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "Mihani-Code/1.7.0")
+	req.Header.Set("User-Agent", "Mihani-Code/1.7.1")
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -550,7 +550,7 @@ func Models(ctx context.Context, apiBase, apiKey string) ([]string, error) {
 	if apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
-	req.Header.Set("User-Agent", "Mihani-Code/1.7.0")
+	req.Header.Set("User-Agent", "Mihani-Code/1.7.1")
 	client := &http.Client{Timeout: 30 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {

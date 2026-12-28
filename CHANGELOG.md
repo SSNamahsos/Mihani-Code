@@ -2,6 +2,11 @@
 
 All notable changes to Mihani Code are documented here.
 
+## v1.7.1
+
+### Fixed
+- **Crash while the agent was working.** The sidebar, and a save from `/session` or quitting, read the conversation while the running turn was rewriting it (trimming old tool output, repairing history). Go aborts the whole process on that. A running turn now hands the UI a copy.
+
 ## v1.7.0
 
 ### Changed

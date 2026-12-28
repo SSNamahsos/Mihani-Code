@@ -76,6 +76,8 @@ type Agent struct {
 	forceFreshConn    bool // next outgoing HTTP request dials a clean TCP/TLS socket
 	omitStreamOptions bool // drop optional stream_options after a failed attempt
 
+	view turnView // copies the UI reads while a turn owns history
+
 	lspMu     sync.Mutex
 	lspMgr    *lsp.Manager
 	sharedLSP bool // true on child subagents borrowing parent's LSP manager
@@ -686,7 +688,7 @@ func (a *Agent) openAIRequestFull(ctx context.Context, p config.Provider, useToo
 // clientUserAgent identifies Mihani Code cleanly instead of Go's default
 // "Go-http-client/1.1", which Cloudflare Browser Integrity Check blocks with
 // Error 1010 and several reverse-proxy WAFs throttle.
-const clientUserAgent = "Mihani-Code/1.7.0"
+const clientUserAgent = "Mihani-Code/1.7.1"
 
 func debugHTTPEnabled() bool {
 	v := strings.TrimSpace(os.Getenv("MIHANI_DEBUG_HTTP"))
@@ -839,6 +841,7 @@ func (a *Agent) parseOpenAINonStreamResponse(body io.Reader, reqStart time.Time,
 // postStream issues the chat request and returns a 2xx streaming response. The
 // idle watchdog it installs stays armed for the following scanner loop.
 func (a *Agent) postStream(ctx context.Context, url string, body map[string]any, _ bool) (*http.Response, error) {
+	a.publish() // history is consistent here: a request is about to go out
 	b, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
@@ -1618,6 +1621,7 @@ func (a *Agent) contextWindow() int {
 // the prompt, and a bare overwrite then reads as the agent having forgotten
 // the session.
 func (a *Agent) trackUsage(apiIn, apiOut, responseChars int, emit func(Event)) {
+	a.publish()
 	histTok := a.historyTokens()
 	size := histTok + responseChars/4
 	if billed := apiIn + apiOut; billed > size {

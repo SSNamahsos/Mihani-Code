@@ -159,12 +159,9 @@ func (a *Agent) Stats() SessionStats {
 	return a.stats.snapshot()
 }
 
-// ContextBreakdown returns the live token breakdown across system prompt,
-// tool definitions, and conversation messages.
-func (a *Agent) ContextBreakdown() ContextBreakdown {
-	if a == nil {
-		return ContextBreakdown{}
-	}
+// liveBreakdown counts the history as it is now. Only the goroutine that owns
+// the history may call it; the UI uses ContextBreakdown.
+func (a *Agent) liveBreakdown() ContextBreakdown {
 	bd := ContextBreakdown{WindowTokens: a.contextWindow()}
 	p, ok := a.Cfg.Providers[a.Cfg.CurrentProvider]
 	if ok && p.UseNativeTools() {

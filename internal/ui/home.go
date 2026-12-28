@@ -92,8 +92,8 @@ func (m *Model) welcome() string {
 // Update both with every release; a test checks the release against the top of
 // CHANGELOG.md so the card cannot go stale again.
 const (
-	homeNewsRelease = "1.7.0"
-	homeNewsBody    = "Mihani Code now shows your dollar API credit, which is what API keys spend, in place of the old weekly limit."
+	homeNewsRelease = "1.7.1"
+	homeNewsBody    = "Fixes a crash that could close Mihani Code while the agent was working."
 )
 
 func (m *Model) homeCard() string {

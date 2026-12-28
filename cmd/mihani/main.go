@@ -14,7 +14,7 @@ import (
 )
 
 // version is overridden at build time with -ldflags "-X main.version=..."
-var version = "v1.7.0"
+var version = "v1.7.1"
 
 type multiFlag []string
 

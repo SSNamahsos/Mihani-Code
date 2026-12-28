@@ -2151,7 +2151,11 @@ func (m *Model) startTurn(prompt string) tea.Cmd {
 			program.Send(eventMsg(ev))
 		}
 	}
+	// Claimed here, on the UI goroutine, so no redraw can overlap the turn's
+	// first write to the history.
+	done := a.BeginTurn()
 	return tea.Sequence(tick(), safeCmd(func() tea.Msg {
+		defer done()
 		return resultMsg{retryTurn(ctx, a, expanded, modeName, images, approve, emit)}
 	}))
 }
@@ -2783,7 +2787,8 @@ func (m *Model) saveSession() {
 	if m.agent == nil {
 		return
 	}
-	history := m.agent.History()
+	// A save can land mid-turn (quit, /session).
+	history := m.agent.SessionHistory()
 	// Nothing was said yet: do not litter /resume with an empty record per launch.
 	if len(history) == 0 {
 		return
